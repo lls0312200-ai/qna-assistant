@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -69,9 +69,19 @@ def install_moru_faq(engine, actor):
         settings.update(moru_faq_patch=patch, auto_enabled=False, customer_auto_enabled=False, evaluation_passed=False)
         if settings.get('evaluation'):
             settings['evaluation'] = {**settings['evaluation'], 'passed': False, 'stale': True}
+        if settings.get('quality_evaluation'):
+            settings['quality_evaluation'] = {**settings['quality_evaluation'], 'stale': True}
         engine._put_settings(db, settings)
         engine._audit(db, actor, 'knowledge.moru_patch', patch, {'added': added, 'retired': len(old)})
         return added
+
+
+def notify_staff(runtime):
+    try:
+        runtime.process_notifications()
+    except Exception:
+        # Notification problems must never affect inquiry intake; the record stays pending.
+        pass
 
 
 def receipt_digest(request):
@@ -90,7 +100,7 @@ def register_customer_portal(app, runtime, admin):
         return FileResponse(Path(__file__).parent / 'static' / 'customer.html')
 
     @app.post('/api/customer/inquiries', status_code=201)
-    def submit_inquiry(inquiry: Inquiry, request: Request):
+    def submit_inquiry(inquiry: Inquiry, request: Request, background: BackgroundTasks):
         if inquiry.category not in SHOP_CATEGORIES:
             raise HTTPException(422, '문의 유형을 확인해 주세요.')
         digest = receipt_digest(request)
@@ -141,6 +151,9 @@ def register_customer_portal(app, runtime, admin):
             else:
                 db.execute('''INSERT INTO notifications(question_id,kind,status,created_at)
                     VALUES(?,'new_question','pending',?)''', (question, stamp))
+        if not reference:
+            # The staff mail goes out after the customer's response; failures stay in the log for retry.
+            background.add_task(notify_staff, runtime)
         return {'received': True}
 
     @app.get('/api/customer/inquiries')
@@ -148,7 +161,7 @@ def register_customer_portal(app, runtime, admin):
         digest = receipt_digest(request)
         with closing(engine.connect()) as db:
             receipt = db.execute('''
-                SELECT q.title, q.created_at, q.status, q.final_answer
+                SELECT q.title, q.body, q.category, q.created_at, q.updated_at, q.status, q.final_answer
                 FROM customer_receipts AS c
                 JOIN questions AS q ON q.external_id=CAST(c.board_id AS TEXT)
                 WHERE c.token_hash=?
@@ -156,8 +169,10 @@ def register_customer_portal(app, runtime, admin):
         if not receipt:
             raise HTTPException(404, '접수 내역을 찾을 수 없어요. 문의 확인 링크를 확인해 주세요.')
         answered = receipt['status'] == 'posted'
-        return {'title': receipt['title'], 'created_at': receipt['created_at'],
-                'answered': answered, 'answer': receipt['final_answer'] if answered else ''}
+        return {'title': receipt['title'], 'body': receipt['body'], 'category': receipt['category'],
+                'created_at': receipt['created_at'], 'answered': answered,
+                'answered_at': receipt['updated_at'] if answered else None,
+                'answer': receipt['final_answer'] if answered else ''}
 
     @app.post('/api/knowledge/moru-candidates')
     def import_patch_faq(user=Depends(admin)):

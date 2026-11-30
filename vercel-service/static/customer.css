@@ -109,3 +109,16 @@ footer strong { letter-spacing: .12em; color: var(--gold); }
   .topbar-inner { align-items: start; justify-content: center; flex-direction: column; padding-block: 12px; gap: 8px; }
   .product-grid { grid-template-columns: minmax(0, 1fr); }
 }
+.mine-list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 10px; }
+.mine-list li { display: grid; gap: 6px; padding: 13px 15px; border-radius: 10px; background: var(--field); border: 1px solid var(--line); }
+.mine-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-width: 0; }
+.mine-title { font-weight: 700; overflow-wrap: anywhere; }
+.mine-state { flex: 0 0 auto; font-size: .8rem; font-weight: 750; padding: 3px 8px; border-radius: 999px; color: #e8d5b4; background: #392b22; }
+.mine-state.done { color: #1c2a1f; background: #9ed0ad; }
+.mine-list small { color: var(--muted); }
+.mine-list button { justify-self: start; min-height: 34px; padding: 4px 10px; font-size: .8rem; }
+.receipt-meta { color: var(--muted); font-size: .875rem; }
+.receipt-body { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px; border-left: 2px solid #5d4e46; color: #e2d3c1; }
+.reply-block { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.reply-block h3 { color: var(--gold); font-size: .95rem; }
+#mine-refresh { margin-top: 12px; }

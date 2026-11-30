@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import smtplib
 import sqlite3
@@ -54,6 +55,7 @@ class Runtime:
         self.started = utcnow()
         self.scheduler_error = ''
         self.last_backup = ''
+        self.public_url = ''
         with contextlib.closing(self.engine.connect()) as db, db:
             identity = store.identity if store else 'INTEGER PRIMARY KEY'
             db.executescript(f'''
@@ -247,34 +249,76 @@ class Runtime:
         message.set_content(text)
         return message
 
-    def process_notifications(self):
+    def notification_text(self, settings, row):
+        """New-inquiry mail: number, category, time and a sign-in link. Customer text is never included."""
+        base = str(settings.get('smtp_app_url') or self.public_url or '').rstrip('/')
+        received = ''
+        try:
+            stamp = datetime.fromisoformat(str(row.get('question_created_at') or ''))
+            received = stamp.astimezone(timezone(timedelta(hours=9))).strftime('%Y-%m-%d %H:%M (한국 시간)')
+        except ValueError:
+            pass
+        lines = ['MORU 고객센터에 담당자 검토가 필요한 새 문의가 접수되었습니다.', '',
+                 f"문의 번호: #{row['question_id']}"]
+        if row.get('category'):
+            lines.append(f"분류: {row['category']}")
+        if received:
+            lines.append(f'접수 시각: {received}')
+        if base:
+            lines.append(f"바로 가기: {base}/#questions/{row['question_id']}?channel=customer")
+        lines += ['', '고객이 작성한 원문은 메일에 포함하지 않습니다. 문의데스크에 로그인해 확인해 주세요.']
+        subject = f"[문의데스크] 새 고객 문의 #{row['question_id']}" + (f" · {row['category']}" if row.get('category') else '')
+        return subject, '\n'.join(lines)
+
+    def process_notifications(self, limit=10):
         settings = self.engine.settings()
         if not settings.get('smtp_host') or not settings.get('smtp_to'):
-            return
+            return {'sent': 0, 'failed': 0, 'skipped': 0, 'configured': False}
+        now = utcnow()
+        stale = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
         with contextlib.closing(self.engine.connect()) as db, db:
-            rows = [dict(r) for r in db.execute("SELECT * FROM notifications WHERE status IN ('pending','retry','unconfigured') AND (next_attempt IS NULL OR next_attempt<=?) ORDER BY id LIMIT 10", (utcnow(),))]
+            # Inquiries already answered need no mail, and a backlog from before SMTP setup is not sent in a burst.
+            skipped = db.execute("""UPDATE notifications SET status='skipped',next_attempt=NULL,last_error='이미 처리한 문의'
+                WHERE status IN ('pending','retry','unconfigured') AND question_id IN
+                (SELECT id FROM questions WHERE status IN ('posted','external'))""").rowcount
+            skipped += db.execute("""UPDATE notifications SET status='skipped',next_attempt=NULL,last_error='24시간이 지난 알림'
+                WHERE status IN ('pending','unconfigured') AND created_at<?""", (stale,)).rowcount
+            rows = [dict(r) for r in db.execute("""SELECT n.*, q.category, q.created_at AS question_created_at
+                FROM notifications AS n LEFT JOIN questions AS q ON q.id=n.question_id
+                WHERE n.status IN ('pending','retry','unconfigured') AND (n.next_attempt IS NULL OR n.next_attempt<=?)
+                ORDER BY n.id LIMIT ?""", (now, int(limit)))]
+        sent = failed = 0
         for row in rows:
+            attempts = int(row.get('attempts', 0)) + 1
+            with contextlib.closing(self.engine.connect()) as db, db:
+                # Claiming the row first keeps two function instances from mailing the same inquiry.
+                claimed = db.execute("UPDATE notifications SET status='sending',attempts=? WHERE id=? AND status IN ('pending','retry','unconfigured')",
+                                     (attempts, row['id'])).rowcount
+            if claimed != 1:
+                continue
             client = None
             started_data = False
             try:
                 client = self.mail_connection(settings)
-                msg = self.email_message(settings, f"새 문의 #{row['question_id']}",
-                                         f"문의 #{row['question_id']}이 등록되었습니다. Q&A Assistant에서 확인하세요.\n고객 원문은 알림에 포함하지 않습니다.", row['id'])
+                subject, text = self.notification_text(settings, row)
+                msg = self.email_message(settings, subject, text, row['id'])
                 started_data = True
                 client.send_message(msg)
                 status, error, delay = 'sent', '', None
+                sent += 1
             except Exception:
-                attempts = int(row.get('attempts', 0)) + 1
                 status = 'confirm' if started_data else ('failed' if attempts >= 4 else 'retry')
                 error = '전송 결과 확인 필요' if started_data else '메일 연결·인증 실패. SMTP 설정을 확인하세요.'
                 delay = (datetime.now(timezone.utc) + timedelta(minutes=(1, 5, 15)[min(attempts-1, 2)])).isoformat()
+                failed += 1
             finally:
                 if client:
                     with contextlib.suppress(Exception):
                         client.quit()
             with contextlib.closing(self.engine.connect()) as db, db:
-                db.execute('UPDATE notifications SET status=?,last_error=?,next_attempt=?,attempts=attempts+1 WHERE id=?',
+                db.execute("UPDATE notifications SET status=?,last_error=?,next_attempt=? WHERE id=? AND status='sending'",
                            (status, error, delay, row['id']))
+        return {'sent': sent, 'failed': failed, 'skipped': skipped, 'configured': True}
 
     def housekeeping(self):
         today = utcnow()[:10]
@@ -570,7 +614,7 @@ def create_app(data_dir=None, scheduler=True, *, store=None, master_key=None,
 
     @app.post('/api/settings')
     def save_settings(data:dict,user=Depends(admin)):
-        allowed={'mode','main_url','qna_url','poll_seconds','auto_enabled','customer_auto_enabled','allowed_categories','reply_rules','budget_krw','smtp_host','smtp_port','smtp_user','smtp_from','smtp_to','smtp_tls',
+        allowed={'mode','main_url','qna_url','poll_seconds','auto_enabled','customer_auto_enabled','allowed_categories','reply_rules','budget_krw','smtp_host','smtp_port','smtp_user','smtp_from','smtp_to','smtp_tls','smtp_app_url',
                  'model','embedding_model','use_environment_key','input_token_krw','output_token_krw','embedding_token_krw'}
         values={k:v for k,v in data.items() if k in allowed}
         for name in ('budget_krw','input_token_krw','output_token_krw','embedding_token_krw'):
@@ -583,6 +627,17 @@ def create_app(data_dir=None, scheduler=True, *, store=None, master_key=None,
             if field in values:
                 if not isinstance(values[field],str) or len(values[field])>255 or any(c in values[field] for c in '\r\n'):
                     raise ValueError('설정값 형식이 올바르지 않습니다.')
+        if values.get('smtp_to'):
+            recipients=[part.strip() for part in values['smtp_to'].split(',') if part.strip()]
+            if not 1<=len(recipients)<=5 or any(not re.fullmatch(r'[^@\s,]+@[^@\s,]+\.[^@\s,]+',part) for part in recipients):
+                raise ValueError('수신 이메일은 쉼표로 구분해 최대 5개까지 입력하세요.')
+            values['smtp_to']=', '.join(recipients)
+        if 'smtp_app_url' in values:
+            url=str(values['smtp_app_url']).strip().rstrip('/')
+            parts=urlsplit(url) if url else None
+            if url and (len(url)>200 or parts.scheme not in ('http','https') or not parts.netloc or parts.path or parts.query or parts.fragment):
+                raise ValueError('문의데스크 주소는 https://example.com 처럼 경로 없이 입력하세요.')
+            values['smtp_app_url']=url
         if values.get('smtp_tls') is False:
             raise ValueError('이메일은 TLS 연결을 사용해야 합니다.')
         if 'smtp_port' in values and not 1<=int(values['smtp_port'])<=65535:
@@ -604,6 +659,9 @@ def create_app(data_dir=None, scheduler=True, *, store=None, master_key=None,
                 sensitive['use_environment_key']=False
             if changed_model:
                 sensitive['evaluation_passed']=False
+                quality=engine.settings().get('quality_evaluation')
+                if quality:
+                    sensitive['quality_evaluation']={**quality,'stale':True}
             runtime.internal_settings(sensitive)
             runtime.configure_ai()
         return runtime.safe_settings()
@@ -635,6 +693,14 @@ def create_app(data_dir=None, scheduler=True, *, store=None, master_key=None,
     def notifications(user=Depends(authorized)):
         with contextlib.closing(engine.connect()) as db, db:
             return [dict(r) for r in db.execute('SELECT * FROM notifications ORDER BY id DESC LIMIT 200')]
+
+    @app.post('/api/notifications/process')
+    def send_notifications(user=Depends(admin)):
+        result=runtime.process_notifications()
+        if not result['configured']:
+            raise ValueError('운영 설정 → 이메일에서 SMTP 서버와 수신자를 먼저 설정하세요.')
+        runtime.audit(user['username'],'email_process',detail=json.dumps(result))
+        return result
 
     @app.post('/api/notifications/test')
     def test_mail(user=Depends(admin)):
@@ -765,7 +831,11 @@ def create_app(data_dir=None, scheduler=True, *, store=None, master_key=None,
             os.environ.get('QNA_PUBLIC_HOST') or os.environ.get('VERCEL_PROJECT_PRODUCTION_URL') or 'qna-assistant.vercel.app'
         )
         register_cafe24_routes(app, runtime, admin, origin)
+        runtime.public_url = origin
     register_customer_portal(app, runtime, admin)
+
+    from quality_eval import register_quality_evaluation
+    register_quality_evaluation(app, runtime, admin)
 
     app.mount('/static',StaticFiles(directory=ROOT/'static',check_dir=False),name='static')
     return app

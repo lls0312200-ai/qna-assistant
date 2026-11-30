@@ -27,6 +27,7 @@ async function renderDashboard(root) {
     stats.append(append(card, append(el('div', 'stat-label'), el('span', '', label), icon(image)),
       append(el('div', 'stat-value', Number(data.counts[key] || 0).toLocaleString('ko-KR')), el('small', '', '건'))));
   }
+  const metrics = metricsPanel(data.metrics);
   const recent = panel('최근 고객 문의', '', link('전체 문의', inboxLink()));
   if (!data.questions.length) recent.append(empty('접수된 고객 문의가 없습니다', '새 문의가 들어오면 여기에 표시됩니다.'));
   for (const q of data.questions) {
@@ -39,10 +40,35 @@ async function renderDashboard(root) {
   const settings = append(panel('운영 상태'), append(el('div', 'panel-body'),
     statusLine('고객센터', '접수 중', 'good'),
     statusLine('고객 자동 답변', data.customer_auto_enabled ? '켜짐' : '담당자 검토 후 게시'),
-    statusLine('초안 작성', data.ai_mode === 'openai' ? 'OpenAI 연결됨' : '승인 FAQ 및 직접 작성'),
-    statusLine('승인 지식', `${data.knowledge_active}개`), customer,
+    statusLine('AI 초안', data.ai_mode === 'openai' ? 'OpenAI 연결됨' : 'AI 연결 필요', data.ai_mode === 'openai' ? 'good' : 'warn'),
+    statusLine('승인 지식', `${data.knowledge_active}개`),
+    statusLine('유형별 정확도', qualityLabel(data.quality), data.quality?.stale ? 'warn' : ''), customer,
     isAdmin() ? link('운영 설정', 'settings', 'dashboard-panel-link') : null));
-  root.replaceChildren(hero, stats, append(el('div', 'dashboard-grid'), recent, settings));
+  root.replaceChildren(hero, stats, metrics, append(el('div', 'dashboard-grid'), recent, settings));
+}
+
+function elapsed(minutes) {
+  if (minutes === null || minutes === undefined) return '기록 없음';
+  if (minutes < 1) return '1분 미만';
+  if (minutes < 60) return `${Math.round(minutes)}분`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}시간 ${Math.round(minutes % 60)}분`;
+  return `${Math.floor(hours / 24)}일 ${hours % 24}시간`;
+}
+
+function metricsPanel(metrics) {
+  const m = metrics || {total: 0, answered: 0, automatic: 0, grounded: 0, knowledge_from_replies: 0, average_minutes: null};
+  const percent = (part, whole) => whole ? `${Math.round(part / whole * 100)}%` : '–';
+  const tiles = el('div', 'metric-tiles');
+  for (const [label, value, detail] of [
+    ['답변 완료율', percent(m.answered, m.total), `전체 ${m.total}건 중 ${m.answered}건 게시`],
+    ['평균 첫 답변 시간', elapsed(m.average_minutes), '접수부터 답변 게시까지'],
+    ['근거 연결 답변', percent(m.grounded, m.answered), `승인 지식을 근거로 남긴 답변 ${m.grounded}건`],
+    ['FAQ 자동 답변', `${m.automatic}건`, `답변에서 만든 지식 후보 ${m.knowledge_from_replies}건`],
+  ]) {
+    tiles.append(append(el('div', 'metric-tile'), el('span', '', label), el('strong', '', value), el('small', '', detail)));
+  }
+  return append(panel('운영 지표', 'MORU 고객 문의 기준 · 게시 시각은 답변 확정 시점입니다.'), tiles);
 }
 
 async function renderQuestions(root, params, selectedId) {
@@ -110,12 +136,25 @@ async function renderQuestions(root, params, selectedId) {
       el('div', 'source-origin', `${row.source || '승인 지식'} · 버전 ${row.version}`));
     if (!completed && !confirming) {
       const choice = check('답변 근거로 사용', String(row.id), selected.has(row.id));
-      $('input', choice).addEventListener('change', event => {
+      const box = $('input', choice);
+      box.addEventListener('change', event => {
         if (event.target.checked) selected.add(row.id);
         else selected.delete(row.id);
         state.dirty = true;
       });
-      source.append(choice);
+      const useAnswer = button('이 답변으로 초안 쓰기', async () => {
+        const draft = $('[name=draft]');
+        if (!draft) return;
+        if (draft.value.trim() && draft.value.trim() !== row.answer.trim()
+          && !await confirmAction('초안을 바꿀까요?', '작성 중인 초안을 이 근거의 답변으로 바꿉니다.', '바꾸기')) return;
+        draft.value = row.answer;
+        box.checked = true;
+        selected.add(row.id);
+        state.dirty = true;
+        draft.focus();
+        toast('근거 답변을 초안에 넣었습니다. 조건을 확인한 뒤 저장하세요.');
+      }, 'small subtle', 'file');
+      source.append(append(el('div', 'source-actions'), choice, useAnswer));
     }
     evidence.append(source);
   }
@@ -187,6 +226,75 @@ function replyEditor(item, selected, records) {
   return append(form, field('답변 초안', 'draft', item.draft, {type: 'textarea', dirty: true, rows: 8, maxLength: 20000}),
     append(el('div', 'editor-actions'), prepare, saveButton),
     refine, append(el('div', 'approval-zone'), approved, candidate, post));
+}
+
+function qualityLabel(quality) {
+  if (!quality || !quality.status) return '평가 전';
+  if (quality.status === 'running') return '평가 진행 중';
+  const value = quality.accuracy === null || quality.accuracy === undefined ? '–' : `${quality.accuracy}%`;
+  return quality.stale ? `${value} · 다시 평가 필요` : value;
+}
+
+const qualityCriteria = {
+  exact: 'FAQ 질문과 같은 문장 → 그 FAQ 답변을 그대로 적용',
+  paraphrase: '표현만 다른 질문 → AI가 정답 FAQ를 근거로 인용',
+  no_evidence: 'FAQ에 없는 질문 → 답하지 않고 보류하거나 담당자 판단 요청',
+  other_mode: '칼바람·아레나 등 → 협곡 기준 답을 단정하지 않음',
+};
+const qualityOutcome = {exact: '정확 일치', answer: '초안 작성', operator: '담당자 판단 요청', hold: '보류', error: '오류'};
+
+function qualityEvaluationPanel(settings) {
+  const state = settings.quality_evaluation || {status: 'none'};
+  const summary = state.summary;
+  const body = el('div', 'panel-body');
+  body.append(el('p', '', '실제 OpenAI 연결로 문의 유형 네 가지를 평가합니다. 초안 저장이나 고객 게시는 하지 않으며, AI 호출은 약 40회로 월 AI 예산 안에서 실행됩니다.'));
+  const criteria = el('ul', 'quality-criteria');
+  for (const [kind, text] of Object.entries(qualityCriteria)) {
+    const total = summary?.by_type?.[kind]?.total;
+    criteria.append(el('li', '', `${({exact: '같은 질문', paraphrase: '말만 바꾼 질문', no_evidence: '근거 없는 질문', other_mode: '다른 모드 문의'})[kind]}${total ? ` (${total}건)` : ''} · ${text}`));
+  }
+  body.append(criteria);
+  if (!settings.api_configured) body.append(notice('AI 연결이 필요합니다', '운영 설정 → 연결 · AI에서 OpenAI 연결을 확인한 뒤 평가할 수 있습니다.', 'warning'));
+  if (state.stale) body.append(notice('지식·규칙·모델이 바뀌었습니다', '지난 결과는 현재 설정과 다를 수 있습니다. 다시 평가해 주세요.', 'warning'));
+  if (summary) {
+    const ready = summary.recommendation === 'exact_ready';
+    body.append(notice(ready ? '정확 일치 자동 게시 조건을 충족했습니다' : '자동 게시는 보류를 권장합니다',
+      ready ? '같은 질문은 모두 정확히 처리했고, 근거 없는 질문과 다른 모드 문의에서 단정한 답변이 없었습니다.'
+        : '같은 질문 오답, 근거 없는 질문·다른 모드 문의의 단정 답변, 또는 오류가 있었습니다. 아래 사례를 확인하세요.', ready ? 'success' : 'warning'));
+    body.append(dataTable(['유형', '사례', '통과', '보류', '담당자 판단', '오답', '정확도'],
+      Object.entries(summary.by_type).map(([kind, row]) => [row.label, row.total, row.passed, row.held, row.operator,
+        row.wrong + row.errors, row.accuracy === null ? '–' : `${row.accuracy}%`])));
+    body.append(el('p', 'mini-note', `전체 ${summary.total}건 중 ${summary.passed}건 통과 (${summary.accuracy}%) · ${date(state.finished_at)} · 모델 ${state.model || '–'} · 규칙 버전 ${state.rules_version}`));
+    const failed = (state.results || []).filter(row => !row.passed);
+    if (failed.length) {
+      const details = append(el('details', 'quality-failures'), el('summary', '', `확인할 사례 ${failed.length}건`));
+      for (const row of failed) {
+        details.append(append(el('div', 'quality-case'),
+          el('strong', '', `${row.id} · ${qualityOutcome[row.outcome] || row.outcome}`),
+          el('p', '', row.question || ''),
+          el('small', '', [row.expected && `정답 근거 ${row.expected}`, row.cited?.length && `인용 ${row.cited.join(', ')}`, row.note].filter(Boolean).join(' · '))));
+      }
+      body.append(details);
+    }
+  } else if (state.status === 'running') {
+    body.append(notice('평가가 중간에 멈췄습니다', `${state.done}/${state.total}건까지 진행했습니다. 이어서 실행할 수 있습니다.`, 'warning'));
+  }
+  const progress = el('p', 'inline-result');
+  const run = async restart => {
+    let result = await api('/quality-evaluation', 'POST', {restart});
+    while (result.status === 'running') {
+      progress.textContent = `평가 중 · ${result.done}/${result.total}건`;
+      result = await api('/quality-evaluation', 'POST', {});
+    }
+    toast(`평가를 마쳤습니다. 전체 정확도 ${result.summary.accuracy}%`);
+    await renderRoute(true);
+  };
+  const actions = append(el('div', 'actions'),
+    button(summary ? '다시 평가' : '평가 실행', () => run(true), 'primary', 'shield'),
+    state.status === 'running' ? button('이어서 실행', () => run(false)) : null);
+  if (!settings.api_configured) actions.querySelectorAll('button').forEach(node => { node.disabled = true; });
+  body.append(actions, progress);
+  return append(panel('질문 유형별 정확도 평가', 'MORU 26.23 FAQ 기준 합성 사례 · 실제 고객 문의를 쓰지 않습니다.'), body);
 }
 
 function customerAutomationPanel(settings) {

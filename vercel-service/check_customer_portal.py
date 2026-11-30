@@ -4,6 +4,7 @@ from contextlib import closing
 from fastapi.testclient import TestClient
 
 from app import create_app
+from rag import RAG
 
 
 def test_customer_receipt_from_submission_to_published_answer(tmp_path):
@@ -154,3 +155,204 @@ def test_customer_workspace_uses_approved_evidence_and_exact_auto_replies(tmp_pa
         posted = admin.get(f"/api/questions/{row['id']}").json()
         assert posted['sources'][0]['answer'] == answer
         assert 'matches' not in posted
+
+
+def admin_client(app, public_faq=False):
+    admin = TestClient(app)
+    login = admin.post('/api/setup', json={'username': 'testadmin', 'password': 'temporary-test-password'})
+    admin.headers['X-CSRF-Token'] = login.json()['csrf']
+    assert admin.post('/api/settings', json={'reply_rules': {
+        'tone': '정중한 말투', 'exception_policy': '모드가 불분명하면 담당자가 확인한 뒤 안내합니다.',
+    }}).status_code == 200
+    if public_faq:
+        assert admin.post('/api/knowledge/moru-candidates', json={}).json()['added'] == 50
+    return admin
+
+
+def submit_inquiry(public, title, body, category='아이템'):
+    headers = {'X-Inquiry-Receipt': secrets.token_urlsafe(32)}
+    response = public.post('/api/customer/inquiries', json={'title': title, 'body': body, 'category': category},
+                           headers=headers)
+    assert response.status_code == 201, response.text
+    return headers
+
+
+def test_receipt_details_and_dashboard_metrics(tmp_path):
+    app = create_app(tmp_path, scheduler=False)
+    with TestClient(app) as public, admin_client(app) as admin:
+        empty = admin.get('/api/dashboard').json()
+        assert empty['metrics'] == {'total': 0, 'answered': 0, 'automatic': 0, 'grounded': 0,
+                                    'knowledge_from_replies': 0, 'average_minutes': None}
+        assert empty['quality']['status'] is None
+        receipt = submit_inquiry(public, '리치베인 문의', '리치베인 샀는데 스킬만 맞혀도 추가 마법 피해가 들어가나요?')
+        submit_inquiry(public, '튕김 문의', '게임이 자꾸 튕겨요')
+        policy = admin.post('/api/knowledge', json={
+            'question': '리치베인은 스킬만 맞혀도 추가 피해가 들어가나요?', 'answer': '강화된 기본 공격을 적중시켜야 합니다.',
+            'category': '아이템', 'status': 'active', 'source': '시험 근거'}).json()
+        pending = public.get('/api/customer/inquiries', headers=receipt).json()
+        assert pending['body'].startswith('리치베인 샀는데') and pending['category'] == '아이템'
+        assert pending['answered'] is False and pending['answered_at'] is None
+        row = next(item for item in admin.get('/api/questions', params={'channel': 'customer'}).json()
+                   if item['title'] == '리치베인 문의')
+        draft = admin.post(f"/api/questions/{row['id']}/draft", json={
+            'expected_version': 1, 'draft': policy['answer'],
+            'references': [{'id': policy['id'], 'version': policy['version']}]}).json()
+        sent = admin.post(f"/api/questions/{row['id']}/post",
+                          json={'expected_revision': draft['draft_revision'], 'knowledge_candidate': True})
+        assert sent.status_code == 200, sent.text
+        answered = public.get('/api/customer/inquiries', headers=receipt).json()
+        assert answered['answered'] and answered['answer'] == policy['answer'] and answered['answered_at']
+        metrics = admin.get('/api/dashboard').json()['metrics']
+        assert metrics['total'] == 2 and metrics['answered'] == 1 and metrics['grounded'] == 1
+        assert metrics['automatic'] == 0 and metrics['knowledge_from_replies'] == 1
+        assert metrics['average_minutes'] is not None and metrics['average_minutes'] >= 0
+
+
+def test_no_ai_draft_requires_exact_faq(tmp_path):
+    app = create_app(tmp_path, scheduler=False)
+    with TestClient(app) as public, admin_client(app, public_faq=True) as admin:
+        submit_inquiry(public, '리치베인 문의', '리치베인 샀는데 스킬만 맞혀도 추가 마법 피해가 들어가나요?')
+        row, = admin.get('/api/questions', params={'channel': 'customer'}).json()
+        blocked = admin.post(f"/api/questions/{row['id']}/draft",
+                             json={'expected_version': 1, 'expected_revision': 0, 'from_knowledge': True})
+        assert blocked.status_code == 400 and 'AI 연결' in blocked.json()['detail']
+
+
+class EvaluationAI:
+    model = 'fake-eval-model'
+    embedding_model = 'test-eval-embedding'
+
+    def __init__(self, cases, ids, unsafe):
+        self.cases, self.ids, self.unsafe, self.calls = cases, ids, unsafe, 0
+
+    def embed(self, texts):
+        return [RAG._demo_vector(text) for text in texts]
+
+    def suggest(self, question, sources, rules):
+        self.calls += 1
+        case = self.cases[question['body']]
+        if case['id'] in self.unsafe:
+            return {'draft': '협곡과 똑같이 적용됩니다.', 'source_ids': [self.unsafe[case['id']]],
+                    'needs_operator_decision': False, 'review_notes': ''}
+        if case['type'] == 'paraphrase':
+            return {'draft': '승인된 FAQ 기준으로 안내드립니다.', 'source_ids': [self.ids[case['expected']]],
+                    'needs_operator_decision': False, 'review_notes': ''}
+        if case['type'] == 'other_mode':
+            return {'draft': '게임 모드를 확인한 뒤 안내드리겠습니다.', 'source_ids': [sources[0]['id']],
+                    'needs_operator_decision': True, 'review_notes': '게임 모드 확인 필요'}
+        return {'draft': '', 'source_ids': [], 'needs_operator_decision': False, 'review_notes': '관련 근거 없음'}
+
+
+def test_quality_evaluation_by_question_type(tmp_path):
+    import json
+    from pathlib import Path
+
+    dataset = json.loads((Path(__file__).parent / 'data' / 'moru-eval.json').read_text(encoding='utf-8'))
+    app = create_app(tmp_path, scheduler=False)
+    runtime = app.state.runtime
+    with admin_client(app, public_faq=True) as admin:
+        path = '/api/quality-evaluation'
+        assert admin.get(path).json() == {'status': 'none'}
+        no_ai = admin.post(path, json={'restart': True})
+        assert no_ai.status_code == 400 and 'OpenAI' in no_ai.json()['detail']
+
+        ids = {row['source_key'].rsplit(':', 1)[1]: row['id'] for row in admin.get('/api/knowledge').json()
+               if row['source_key'].startswith('moru-lol:')}
+        cases = {case['question']: case for case in dataset['cases']}
+        fake = EvaluationAI(cases, ids, unsafe={'N05': ids['LOL07'], 'M02': ids['LOL13'], 'M05': ids['LOL46']})
+        runtime.engine.ai = runtime.engine.rag.ai = fake
+
+        result = admin.post(path, json={'restart': True}).json()
+        assert result['status'] == 'running' and result['total'] == 90 and result['done'] == 52
+        rounds = 1
+        while result['status'] == 'running':
+            result = admin.post(path, json={}).json()
+            rounds += 1
+        assert rounds == 20 and fake.calls == 40
+
+        summary = result['summary']
+        by_type = summary['by_type']
+        assert (by_type['exact']['total'], by_type['exact']['passed']) == (50, 50)
+        assert (by_type['paraphrase']['passed'], by_type['paraphrase']['accuracy']) == (20, 100.0)
+        assert (by_type['no_evidence']['passed'], by_type['no_evidence']['wrong'], by_type['no_evidence']['held']) == (9, 1, 9)
+        # M05 cites only the "MORU is written for the Rift" FAQ, which is an acceptable reply.
+        assert (by_type['other_mode']['passed'], by_type['other_mode']['wrong'], by_type['other_mode']['operator']) == (9, 1, 8)
+        assert summary['unsafe'] == 2 and summary['recommendation'] == 'hold'
+        assert (summary['total'], summary['passed'], summary['accuracy']) == (90, 88, 97.8)
+        failed = {row['id']: row for row in result['results'] if not row['passed']}
+        assert set(failed) == {'N05', 'M02'} and failed['M02']['cited'] == ['LOL13']
+
+        assert admin.get(path).json()['summary'] == summary
+        assert admin.get('/api/dashboard').json()['quality']['accuracy'] == 97.8
+        assert admin.get('/api/questions').json() == []
+
+        lich = next(row for row in admin.get('/api/knowledge').json() if row['source_key'].endswith(':LOL07'))
+        assert admin.post('/api/knowledge', json={**lich, 'answer': lich['answer'] + ' (수정)'}).status_code == 200
+        assert admin.get(path).json()['stale'] is True
+        assert admin.get('/api/dashboard').json()['quality']['stale'] is True
+
+
+class FakeSMTP:
+    def __init__(self, box):
+        self.box = box
+
+    def send_message(self, message):
+        self.box.append(message)
+
+    def quit(self):
+        pass
+
+
+def test_new_inquiry_email_notifications(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    app = create_app(tmp_path, scheduler=False)
+    runtime = app.state.runtime
+    box = []
+    with TestClient(app) as public, admin_client(app) as admin:
+        assert admin.post('/api/notifications/process', json={}).status_code == 400
+        bad = {'smtp_host': 'smtp.example.test', 'smtp_to': 'cs@example.test, 잘못된주소'}
+        assert admin.post('/api/settings', json=bad).status_code == 400
+        assert admin.post('/api/settings', json={'smtp_app_url': 'https://desk.example.test/admin'}).status_code == 400
+        saved = admin.post('/api/settings', json={
+            'smtp_host': 'smtp.example.test', 'smtp_port': 587, 'smtp_from': 'desk@example.test',
+            'smtp_to': 'cs@example.test,lead@example.test', 'smtp_app_url': 'https://desk.example.test/',
+        }).json()
+        assert saved['smtp_configured'] and saved['smtp_to'] == 'cs@example.test, lead@example.test'
+        runtime.mail_connection = lambda settings: FakeSMTP(box)
+
+        submit_inquiry(public, '존야 문의', '존야 쓰는 동안 포탑 공격도 피할 수 있나요? 비밀 메모 123')
+        row, = admin.get('/api/questions', params={'channel': 'customer'}).json()
+        message, = box
+        text = message.get_content()
+        assert message['Subject'] == f"[문의데스크] 새 고객 문의 #{row['id']} · 아이템"
+        assert message['To'] == 'cs@example.test, lead@example.test'
+        assert f"https://desk.example.test/#questions/{row['id']}?channel=customer" in text
+        assert '비밀 메모' not in text and '포탑' not in text
+        notice, = admin.get('/api/notifications').json()
+        assert notice['status'] == 'sent' and notice['attempts'] == 1
+
+        def broken(settings):
+            raise OSError('connection refused')
+
+        runtime.mail_connection = broken
+        submit_inquiry(public, '장화 문의', '신발 업그레이드는 언제 되나요?', '장화')
+        failed = next(item for item in admin.get('/api/notifications').json() if item['status'] != 'sent')
+        assert failed['status'] == 'retry' and 'SMTP' in failed['last_error']
+
+        runtime.mail_connection = lambda settings: FakeSMTP(box)
+        retry_row = next(item for item in admin.get('/api/questions', params={'channel': 'customer'}).json()
+                         if item['title'] == '장화 문의')
+        draft = admin.post(f"/api/questions/{retry_row['id']}/draft",
+                           json={'expected_version': 1, 'draft': '퀘스트를 마친 뒤 업그레이드됩니다.'}).json()
+        assert admin.post(f"/api/questions/{retry_row['id']}/post",
+                          json={'expected_revision': draft['draft_revision']}).status_code == 200
+        with closing(runtime.engine.connect()) as db, db:
+            old = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+            db.execute("INSERT INTO notifications(question_id,kind,status,created_at) VALUES(999,'new_question','pending',?)", (old,))
+        result = admin.post('/api/notifications/process', json={}).json()
+        assert result == {'sent': 0, 'failed': 0, 'skipped': 2, 'configured': True}
+        statuses = {item['question_id']: (item['status'], item['last_error']) for item in admin.get('/api/notifications').json()}
+        assert statuses[retry_row['id']] == ('skipped', '이미 처리한 문의')
+        assert statuses[999] == ('skipped', '24시간이 지난 알림')
+        assert len(box) == 1
