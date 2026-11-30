@@ -54,11 +54,28 @@ def test_seed_once_preserves_source_and_hides_labels(customer):
 def test_bundled_data_seeds_faqs_and_unanswered_demo_questions(tmp_path):
     with TestClient(create_app(tmp_path, BUNDLED_DATA)) as client:
         status = client.get('/api/status').json()
-        assert (status['faqs'], status['questions']) == (52, 113)
+        assert (status['faqs'], status['questions']) == (72, 137)
         questions = client.get('/api/questions', params={'status': 'waiting'}).json()
-        assert questions['total'] == 113
+        assert questions['total'] == 137
         assert client.get('/api/questions/shop-1').json()['category'] == '배송'
         assert client.get('/api/questions/shop-113').json()['category'] == '기타'
+
+
+def test_public_faq_update_preserves_existing_data_and_is_idempotent(customer):
+    from mock_shop.import_public_data import import_public_data
+
+    client, shop, _ = customer
+    original = shop.question('shop-1')
+    assert import_public_data(shop) == {'faqs_added': 20, 'questions_added': 24}
+    assert import_public_data(shop) == {'faqs_added': 0, 'questions_added': 0}
+    assert shop.question('shop-1') == original
+    with closing(shop.connect()) as db, db:
+        assert db.execute("SELECT auto_ok FROM faqs WHERE id='K067'").fetchone()[0] == 'N'
+        db.execute("UPDATE faqs SET answer='운영자가 수정한 답변' WHERE id='K053'")
+    import_public_data(shop)
+    with closing(shop.connect()) as db:
+        assert db.execute("SELECT answer FROM faqs WHERE id='K053'").fetchone()[0] == '운영자가 수정한 답변'
+        assert db.execute("SELECT count(*) FROM questions WHERE source_id LIKE 'P%' AND answer<>''").fetchone()[0] == 0
 
 
 def test_customer_input_auth_and_origin(customer):

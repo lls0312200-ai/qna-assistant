@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="소환사의 협곡 포지션별 인기 아이템과 모든 장화. 골드로 빌드를 계획하고 아이템 효과를 확인하세요.">
+  <title>MORU · 협곡 아이템 상점</title>
+  <link rel="stylesheet" href="/static/customer.css">
+  <script src="/static/customer.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="/shop"><span class="brand-symbol" aria-hidden="true">◇</span> MORU</a>
+      <nav aria-label="상점 메뉴">
+        <a href="/shop#catalog">아이템</a><a href="/shop#faq">자주 묻는 질문</a><a href="/shop#write">문의하기</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="hero" aria-labelledby="shop-title">
+      <div class="hero-copy">
+        <p id="patch-label" class="patch">소환사의 협곡</p>
+        <h1 id="shop-title">협곡 아이템 상점</h1>
+        <p>포지션별 인기 아이템과 장화를 둘러보고, 다음 경기의 빌드에 필요한 골드를 확인하세요.</p>
+        <a class="button primary" href="/shop#catalog">아이템 둘러보기</a>
+      </div>
+      <div class="hero-mark" aria-hidden="true"><span></span><span></span><b>◆</b></div>
+    </section>
+
+    <div id="shop-content">
+      <section id="catalog" class="shop" aria-labelledby="catalog-title">
+        <div class="section-heading">
+          <div><h2 id="catalog-title">아이템 카탈로그</h2><p>골드 가격과 조합 재료를 확인하고 빌드에 담아 보세요.</p></div>
+          <label class="search">아이템 검색<input id="item-search" type="search" placeholder="아이템 이름 또는 효과"></label>
+        </div>
+        <div id="role-filters" class="filters" aria-label="포지션 필터"></div>
+        <div class="catalog-layout">
+          <div>
+            <p id="catalog-status" class="catalog-status" role="status">아이템을 불러오는 중입니다.</p>
+            <div id="product-grid" class="product-grid"></div>
+          </div>
+          <aside class="panel build" aria-labelledby="build-title">
+            <h3 id="build-title" tabindex="-1">내 빌드</h3>
+            <p>합산 골드는 구매 전 필요한 총액이에요.</p>
+            <ul id="build-items" class="build-items"></ul>
+            <div class="total"><span>필요 골드</span><strong id="build-total">0 G</strong></div>
+            <p id="build-status" role="status"></p>
+          </aside>
+        </div>
+        <p id="ranking-note" class="source-note" hidden>
+          LoLalytics 글로벌 에메랄드+ 솔로 랭크에서 포지션별 출전 수 상위 12개 챔피언의 완성 아이템 구매를 합산했습니다.
+          <a id="ranking-source" href="https://lolalytics.com/lol/tierlist/?patch=16.23">랭크 통계</a>
+        </p>
+      </section>
+
+      <section class="panel faq" id="faq" aria-labelledby="faq-title">
+        <div class="section-heading">
+          <div><h2 id="faq-title">자주 묻는 질문</h2><p>아이템 효과, 장화 조건, 구매·판매를 확인하세요.</p></div>
+          <label class="search">FAQ 검색<input id="faq-search" type="search" placeholder="예: 장화, 존야, 골드"></label>
+        </div>
+        <div id="faq-filters" class="filters" aria-label="FAQ 분류"></div>
+        <p id="faq-status" class="catalog-status" role="status"></p>
+        <div id="faq-list"></div>
+        <button id="more-faq" class="secondary" type="button" hidden>질문 더 보기</button>
+      </section>
+
+      <section class="panel contact" id="write" aria-labelledby="contact-title">
+        <h2 id="contact-title" tabindex="-1">아이템 문의 남기기</h2>
+        <p>아이템명과 궁금한 적용 조건을 적어 주세요. 접수 후 발급된 링크에서 답변을 확인할 수 있어요.</p>
+        <form id="inquiry">
+          <label>문의 유형<select name="category">
+            <option>아이템</option><option>장화</option><option>구매·판매</option><option>포지션 퀘스트</option><option>기타</option>
+          </select></label>
+          <label>제목<input name="title" required minlength="2" maxlength="120" placeholder="예: 건메탈 군화 업그레이드"></label>
+          <label>문의 내용<textarea name="body" rows="5" required minlength="2" maxlength="3000" aria-describedby="privacy-note" placeholder="어떤 상황에서 궁금한지 알려주세요."></textarea></label>
+          <p id="privacy-note">라이엇 계정 비밀번호, 연락처 등 개인정보는 입력하지 마세요.</p>
+          <button class="primary" type="submit">문의 접수</button>
+        </form>
+        <p id="submit-error" role="alert" hidden></p>
+      </section>
+    </div>
+    <section class="panel contact" id="receipt" hidden>
+      <h2>문의 확인</h2>
+      <p>이 링크를 저장해 두면 다른 기기에서도 답변을 확인할 수 있어요. 링크를 가진 사람은 답변을 볼 수 있으니 본인만 보관해 주세요.</p>
+      <label>내 문의 링크<input id="receipt-link" readonly></label>
+      <div class="actions">
+        <button id="copy" type="button" class="primary">링크 복사</button>
+        <button id="refresh" type="button" class="secondary">답변 새로고침</button>
+        <a href="/shop#write">새 문의 남기기</a>
+      </div>
+      <div class="result" role="status" aria-live="polite">
+        <strong id="receipt-title"></strong>
+        <p id="receipt-status"></p>
+        <p id="reply" hidden></p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <strong>MORU</strong><span>비공식 팬 프로젝트 · 골드로 빌드를 계획하는 상점</span>
+    <a id="patch-source" href="https://www.leagueoflegends.com/ko-kr/news/game-updates/league-of-legends-patch-26-23-notes/">라이엇 패치 노트</a>
+  </footer>
+</body>
+</html>

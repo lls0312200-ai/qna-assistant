@@ -7,6 +7,7 @@ import re
 import secrets
 import threading
 import time
+from contextlib import closing
 from datetime import datetime
 from urllib.parse import urlencode
 
@@ -114,7 +115,11 @@ def register_cafe24_routes(app, runtime, admin, origin):
     redirect_uri = origin + CALLBACK_PATH if origin else ''
     configured = bool(redirect_uri and client_id and client_secret)
     connection_lock = threading.Lock()
-    pending = {}
+    with closing(engine.connect()) as db, db:
+        db.execute('''CREATE TABLE IF NOT EXISTS cafe24_pending(
+            user_id INTEGER PRIMARY KEY, mall_id TEXT NOT NULL,
+            state_hash TEXT NOT NULL, expires DOUBLE PRECISION NOT NULL
+        )''')
 
     def load_connection():
         sealed = engine.settings().get('cafe24_token_encrypted')
@@ -146,13 +151,13 @@ def register_cafe24_routes(app, runtime, admin, origin):
         mall_id = data.get('mall_id')
         host = api_origin(mall_id)
         state = secrets.token_urlsafe(32)
-        with connection_lock:
+        with connection_lock, closing(engine.connect()) as db, db:
             now = time.time()
-            for user_id, attempt in list(pending.items()):
-                if attempt['expires'] <= now:
-                    del pending[user_id]
-            pending[user['id']] = {'mall_id': mall_id, 'state_hash': state_hash(state, user),
-                                   'expires': now + 600}
+            db.execute('DELETE FROM cafe24_pending WHERE expires<=?', (now,))
+            db.execute('''INSERT INTO cafe24_pending VALUES(?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET mall_id=excluded.mall_id,
+                state_hash=excluded.state_hash,expires=excluded.expires''',
+                       (user['id'], mall_id, state_hash(state, user), now + 600))
         query = urlencode({'response_type': 'code', 'client_id': client_id, 'state': state,
                            'redirect_uri': redirect_uri, 'scope': SCOPE})
         return {'approval_url': host + '/api/v2/oauth/authorize?' + query}
@@ -163,11 +168,13 @@ def register_cafe24_routes(app, runtime, admin, origin):
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}', state):
             raise ValueError('카페24 승인 요청이 올바르지 않습니다.')
         with connection_lock:
-            attempt = pending.get(user['id'])
-            if (not attempt or attempt['expires'] <= time.time()
-                    or not hmac.compare_digest(attempt['state_hash'], state_hash(state, user))):
-                raise ValueError('만료되었거나 이미 사용된 카페24 승인 요청입니다.')
-            del pending[user['id']]
+            with closing(engine.connect()) as db, db:
+                attempt = db.execute('SELECT mall_id,state_hash,expires FROM cafe24_pending WHERE user_id=?',
+                                     (user['id'],)).fetchone()
+                if (not attempt or attempt['expires'] <= time.time()
+                        or not hmac.compare_digest(attempt['state_hash'], state_hash(state, user))):
+                    raise ValueError('만료되었거나 이미 사용된 카페24 승인 요청입니다.')
+                db.execute('DELETE FROM cafe24_pending WHERE user_id=?', (user['id'],))
             if error:
                 return RedirectResponse('/#connect?cafe24=denied', status_code=303)
             if not re.fullmatch(r'[!-~]{1,1024}', code):

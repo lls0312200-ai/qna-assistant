@@ -50,14 +50,19 @@ function resultBlock(title, result) { const block = el('div', 'result-panel'); b
 function showResult(title, result) { modal(title, '실행 결과', resultBlock('처리 내역', result)); }
 
 const pages = [ ['dashboard', '대시보드', 'dashboard'], ['connect', '사이트 연동', 'link'], ['questions', '문의함', 'inbox'], ['knowledge', '지식 자료', 'book'], ['demo', '모의 Q&A', 'demo'], ['notifications', '알림 기록', 'bell'], ['audit', '감사 로그', 'audit'], ['settings', '운영 설정', 'settings'] ];
-function showShell() { $('#auth').hidden = true; $('#app').hidden = false; const nav = $('#navigation'); nav.replaceChildren(); for (const [route, title, image] of pages) { if (route === 'settings' && !isAdmin()) continue; if (route === 'notifications') nav.append(el('div', 'nav-separator')); const item = link('', route, 'nav-item'); item.dataset.page = route; append(item, icon(image, 17), el('span', '', title)); nav.append(item); } const user = state.me.user; $('#user-panel').replaceChildren(append(el('div', 'user-info'), el('div', 'avatar', user.username.slice(0, 1).toUpperCase()), append(el('div'), el('strong', '', user.username), el('small', '', user.role === 'admin' ? '워크스페이스 관리자' : '답변 담당자')))); $('#today').textContent = new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' }); }
+function showShell() {
+  const adminEntry = $('#admin-entry');
+  if (adminEntry) adminEntry.hidden = !isAdmin();
+ $('#auth').hidden = true; $('#app').hidden = false; const nav = $('#navigation'); nav.replaceChildren(); for (const [route, title, image] of pages) { if (route === 'settings' && !isAdmin()) continue; if (route === 'notifications') nav.append(el('div', 'nav-separator')); const item = link('', route, 'nav-item'); item.dataset.page = route; append(item, icon(image, 17), el('span', '', title)); nav.append(item); } const user = state.me.user; $('#user-panel').replaceChildren(append(el('div', 'user-info'), el('div', 'avatar', user.username.slice(0, 1).toUpperCase()), append(el('div'), el('strong', '', user.username), el('small', '', user.role === 'admin' ? '워크스페이스 관리자' : '답변 담당자')))); $('#today').textContent = new Date().toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' }); }
 function showAuth() { $('#app').hidden = true; const root = $('#auth'); root.hidden = false; root.replaceChildren(); const setup = !!state.me?.setup_required; const story = el('section', 'auth-story'); const brand = append(el('div', 'brand'), el('span', 'brand-mark', 'Q'), append(el('span', '', '문의 데스크'), el('small', '', 'Q&A ASSISTANT'))); append(story, brand, append(el('div'), append(el('h1'), document.createTextNode('반복되는 질문에,'), el('br'), document.createTextNode('일관된 답변을.')), el('p', '', '문의 수집부터 근거 확인, 초안 검토와 게시까지. 고객의 질문에 집중할 수 있는 작은 업무 공간입니다.'), append(el('div', 'auth-steps'), ...[['01', '문의 수집'], ['02', '근거 확인'], ['03', '답변 게시']].map(([n, text]) => append(el('span'), el('b', '', n), document.createTextNode(text))))), el('div', 'auth-credit', 'LOCAL WORKSPACE · DEMO ENVIRONMENT'));
   const card = el('div', 'auth-card'); append(card, badge(setup ? 'review' : 'active', setup ? '관리자 설정 대기' : '로그인'), el('h2', '', setup ? '서비스 준비 중입니다' : '다시 오신 것을 환영합니다'), el('p', '', setup ? '관리자 설정이 아직 완료되지 않았습니다. 서비스 관리자에게 문의해 주세요.' : '등록한 계정으로 로그인하여 문의를 확인하세요.'));
   if (setup) { append(root, story, append(el('div', 'auth-form-wrap'), card)); return; }
   const form = el('form');
   append(form, field('아이디', 'username', '', { required: true, autocomplete: 'username', placeholder: '아이디 입력', maxLength: 80 }), field('비밀번호', 'password', '', { type: 'password', required: true, minLength: 1, autocomplete: 'current-password', placeholder: '비밀번호 입력' }));
   form.append(submit('로그인', 'primary wide', 'arrow'));
-  onSubmit(form, async values => { const result = await api('/login', 'POST', { username: values.username, password: values.password }); state.me = result?.user ? result : await api('/me'); state.dirty = false; showShell(); await renderRoute(true); toast('로그인했습니다.'); });
+  onSubmit(form, async values => { const result = await api('/login', 'POST', { username: values.username, password: values.password }); state.me = result?.user ? result : await api('/me'); state.dirty = false;
+    if (location.pathname === '/admin' || new URLSearchParams(location.search).get('next') === 'admin') { location.assign('/admin'); return; }
+    showShell(); await renderRoute(true); toast('로그인했습니다.'); });
   append(card, form, el('div', 'auth-footer', '외부 AI 키 없이도 모의 검색과 답변 초안을 사용할 수 있습니다.'));
   append(root, story, append(el('div', 'auth-form-wrap'), card));
 }
@@ -258,9 +263,11 @@ function moruEvaluationForm(settings) {
 }
 async function renderAudit(root){const rows=await api('/audit');root.replaceChildren(heading('감사 로그','설정·승인·게시 변경과 처리 결과를 확인하세요.',[],'ACTIVITY'));root.append(rows.length?dataTable(['시각','작업자','작업','대상','상세'],rows.map(r=>[date(r.created_at),r.actor,r.action,r.target,r.detail])):empty('아직 기록이 없습니다'));}
 async function renderSettings(root, params) {
+  if (!isAdmin()) { root.replaceChildren(empty('관리자만 사용할 수 있습니다')); return; }
+
   if(!isAdmin()){root.replaceChildren(empty('관리자 권한이 필요합니다'));return;}
   const s=await api('/settings');state.settingsTab=params.get('tab')||'general';
-  root.replaceChildren(heading('운영 설정','연결, 자동 답변, 알림과 로컬 데이터를 관리하세요.',[],'CONFIGURATION'));
+  root.replaceChildren(heading(location.pathname === '/admin' ? '관리자 설정' : '운영 설정','연결, 자동 답변, 알림과 로컬 데이터를 관리하세요.',[],'CONFIGURATION'));
   const tabs=el('div','tabs');for(const [id,label] of [['general','연결 · AI'],['automation','자동 답변'],['email','이메일'],['users','계정'],['backup','백업 · 복구']])tabs.append(link(label,`settings?tab=${id}`,`tab${state.settingsTab===id?' active':''}`));root.append(tabs);
   if(state.settingsTab==='general'){
     const section=panel('연결 및 실행 환경',s.mode==='shop'?'MORU 모의 고객사이트 · 별도 서버/API 연결':'내장 모의 게시판');const form=el('form','panel-body');
@@ -336,7 +343,7 @@ async function renderSettings(root, params) {
 }
 async function renderRoute(force=false) {
   if(!state.me?.user)return;
-  const route=location.hash.slice(1)||'dashboard';
+  const route=location.hash.slice(1)||(location.pathname === '/admin' ? 'settings' : 'dashboard');
   if(!force&&state.dirty&&!await confirmAction('저장하지 않은 내용','현재 편집 내용을 저장하지 않고 이동할까요?','이동')){history.replaceState(null,'',`#${state.route||'dashboard'}`);return;}
   state.dirty=false;state.route=route;const [path,query='']=route.split('?');const [page,id]=path.split('/');state.page=page;
   const label=pages.find(p=>p[0]===page)?.[1]||'대시보드';$('#page-label').textContent=label;
@@ -344,7 +351,9 @@ async function renderRoute(force=false) {
   const root=el('div','page-view');$('#content').replaceChildren(root);root.append(el('p','mini-note','내용을 불러오는 중입니다…'));
   try{const params=new URLSearchParams(query);if(page==='connect')await renderConnectionWizard(root,params);else if(page==='questions')await renderQuestions(root,params,id);else if(page==='knowledge')await renderKnowledge(root);else if(page==='demo')await renderDemo(root);else if(page==='settings')await renderSettings(root,params);else if(page==='notifications')await renderNotifications(root);else if(page==='audit')await renderAudit(root);else await renderDashboard(root);}catch(error){root.replaceChildren(notice('내용을 불러오지 못했습니다',error.message,'warning'),button('다시 시도',()=>renderRoute(true)));}
 }
-$('#logout').addEventListener('click',async()=>{try{await api('/logout','POST',{});state.me=await api('/me');state.dirty=false;showAuth();}catch(error){toast(error.message,true);}});
+$('#logout').addEventListener('click',async()=>{try{await api('/logout','POST',{});state.me=await api('/me');state.dirty=false;
+  if (location.pathname === '/admin') { location.replace('/?next=admin'); return; }
+  showAuth();}catch(error){toast(error.message,true);}});
 window.addEventListener('hashchange',()=>renderRoute());
 window.addEventListener('beforeunload',event=>{if(state.dirty){event.preventDefault();event.returnValue='';}});
 setInterval(()=>{if(state.me?.user&&state.page==='dashboard'&&!state.dirty&&!$('#modal').open&&document.visibilityState==='visible')renderRoute(true);},15000);
