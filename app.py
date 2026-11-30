@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import hmac
 import io
+import re
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,7 @@ import smtplib
 import sqlite3
 import ssl
 import time
+import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -20,18 +23,30 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 import base64
-from fastapi import FastAPI, Request, HTTPException, Depends
+from fastapi import BackgroundTasks, FastAPI, Request, HTTPException, Depends
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from engine import Engine
+from engine import DEMO_AUTO_CATEGORIES, Engine, WEBHOOK_EVENTS
+from moru_evaluation import SHOP_AUTO_CATEGORIES
 from rag import AIClient, blocked_reason
 from security import hash_password, verify_password, load_master_key, encrypt_secret, decrypt_secret
 
 ROOT = Path(__file__).resolve().parent
 COOKIE = 'qna_session'
 SAFE = {'GET', 'HEAD', 'OPTIONS'}
+WEBHOOK_PATH = '/api/webhook/board'
+WEBHOOK_TOLERANCE_SECONDS = 300
+WEBHOOK_MAX_BYTES = 16_384
+EVENT_ID = re.compile(r'^[A-Za-z0-9_-]{8,100}$')
+EXTERNAL_ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+
+
+def sign_webhook(secret, timestamp, body):
+    """HMAC-SHA256 over "<timestamp>.<raw body>", sent as X-QnA-Signature: sha256=<hex>."""
+    digest = hmac.new(secret.encode(), str(timestamp).encode() + b'.' + body, hashlib.sha256).hexdigest()
+    return 'sha256=' + digest
 
 
 def utcnow():
@@ -40,6 +55,28 @@ def utcnow():
 
 def default_data_dir():
     return Path(os.environ.get('QNA_DATA_DIR') or str(Path(os.environ.get('LOCALAPPDATA', str(Path.home() / '.local' / 'share'))) / 'QnaAssistant'))
+
+
+def validate_account(data):
+    name, password = str(data.get('username', '')).strip(), str(data.get('password', ''))
+    if not 2 <= len(name) <= 40 or any(c.isspace() for c in name):
+        raise ValueError('아이디는 공백 없이 2~40자로 입력하세요.')
+    if not 10 <= len(password) <= 128:
+        raise ValueError('비밀번호는 10~128자로 입력하세요.')
+    return name, password
+
+
+def notification_url(value):
+    if not isinstance(value, str) or len(value) > 255 or any(c.isspace() or c == '\\' for c in value):
+        raise ValueError('문의데스크 주소를 확인해 주세요.')
+    parts = urlsplit(value)
+    if (not parts.hostname or parts.username is not None or parts.password is not None or parts.path not in ('', '/')
+            or parts.query or parts.fragment or '?' in value or '#' in value
+            or not (parts.scheme == 'https' or (parts.scheme == 'http' and parts.hostname in ('localhost', '127.0.0.1')))):
+        raise ValueError('문의데스크 기본 주소는 HTTPS 또는 이 PC의 로컬 HTTP 주소여야 합니다.')
+    if parts.port is not None and parts.port < 1:
+        raise ValueError('문의데스크 주소의 포트를 확인해 주세요.')
+    return value.rstrip('/')
 
 
 class Runtime:
@@ -52,6 +89,7 @@ class Runtime:
         self.started = utcnow()
         self.scheduler_error = ''
         self.last_backup = ''
+        self.next_poll = ''
         with contextlib.closing(self.engine.connect()) as db, db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT NOT NULL UNIQUE,
@@ -62,7 +100,112 @@ class Runtime:
                     amount REAL NOT NULL,status TEXT NOT NULL,input_tokens INTEGER NOT NULL DEFAULT 0,
                     output_tokens INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL);
             ''')
+            db.execute("UPDATE notifications SET status='confirm',last_error='서버 재시작 전 발송 결과 확인 필요' WHERE status='sending'")
+        self.webhook_secret()
         self.configure_ai()
+        self.configure_board()
+        from suggestions import ReferenceDrafts
+        self.reference_drafts=ReferenceDrafts(self)
+
+    def configure_board(self):
+        settings = self.engine.settings()
+        if settings.get('mode') == 'shop' and settings.get('shop_token_encrypted'):
+            from shop_connector import ShopBoard
+            self.engine.board = ShopBoard(settings['shop_url'], decrypt_secret(settings['shop_token_encrypted'], self.key))
+        else:
+            self.engine.board = None
+
+    def setup_required(self):
+        with contextlib.closing(self.engine.connect()) as db:
+            return db.execute('SELECT COUNT(*) FROM users').fetchone()[0] == 0
+
+    def initialize_admin(self, username, password):
+        name, password = validate_account({'username': username, 'password': password})
+        with self.engine.lock, contextlib.closing(self.engine.connect()) as db, db:
+            if db.execute('SELECT COUNT(*) FROM users').fetchone()[0]:
+                raise ValueError('이미 초기 관리자 등록이 완료되었습니다. 기존 계정으로 로그인하세요.')
+            ident = db.execute('INSERT INTO users(username,password_hash,role,created_at) VALUES(?,?,?,?)',
+                               (name, hash_password(password), 'admin', utcnow())).lastrowid
+        self.audit(name, 'setup.local', ident)
+        return {'id': ident, 'username': name, 'role': 'admin'}
+
+    def webhook_secret(self):
+        # Created on first use; also covers a restore from a backup made before webhooks existed.
+        encrypted = self.engine.settings().get('webhook_secret_encrypted')
+        if not encrypted:
+            secret = secrets.token_urlsafe(32)
+            self.internal_settings({'webhook_secret_encrypted': encrypt_secret(secret, self.key)})
+            return secret
+        return decrypt_secret(encrypted, self.key)
+
+    def rotate_webhook_secret(self, actor):
+        secret = secrets.token_urlsafe(32)
+        if self.engine.board is not None:
+            self.engine.board.request('PUT', '/integration/webhook',
+                                      {'url':'http://127.0.0.1:8765/api/webhook/board','secret':secret})
+        self.internal_settings({'webhook_secret_encrypted': encrypt_secret(secret, self.key)})
+        self.audit(actor, 'webhook.secret_rotated')
+        return secret
+
+    def receive_webhook(self, body, headers):
+        """Verify and record one delivery. Returns (event_id, external_id, is_new).
+
+        Raises HTTPException for anything that is not a fresh, correctly signed event.
+        Content is never taken from the body: only the question id is used.
+        """
+        if not self.engine.settings().get('webhook_enabled', True):
+            raise HTTPException(403, '웹훅 수신이 꺼져 있습니다.')
+        if len(body) > WEBHOOK_MAX_BYTES:
+            raise HTTPException(413, '웹훅 본문이 너무 큽니다.')
+        timestamp, signature = headers.get('x-qna-timestamp', ''), headers.get('x-qna-signature', '')
+        event_id = headers.get('x-qna-event-id', '')
+        if (not re.fullmatch(r'[0-9]{1,12}', timestamp)
+                or not re.fullmatch(r'sha256=[0-9a-f]{64}', signature)
+                or not EVENT_ID.fullmatch(event_id)):
+            raise HTTPException(401, '웹훅 서명 정보가 없습니다.')
+        if abs(time.time() - int(timestamp)) > WEBHOOK_TOLERANCE_SECONDS:
+            raise HTTPException(401, '웹훅 시각이 허용 범위를 벗어났습니다.')
+        if not hmac.compare_digest(sign_webhook(self.webhook_secret(), timestamp, body), signature):
+            self.audit('webhook', 'webhook.rejected', event_id, 'invalid signature')
+            raise HTTPException(401, '웹훅 서명이 올바르지 않습니다.')
+        try:
+            payload = json.loads(body)
+            event, external_id = payload['event'], str(payload['external_id'])
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(400, '웹훅 본문 형식이 올바르지 않습니다.') from None
+        if event not in WEBHOOK_EVENTS or not EXTERNAL_ID.fullmatch(external_id):
+            raise HTTPException(400, '지원하지 않는 웹훅 이벤트입니다.')
+        return event_id, external_id, self.engine.record_webhook(event_id, event, external_id)
+
+    def process_webhook(self, event_id, external_id):
+        with self.engine.lock:
+            try:
+                self.engine.ingest(external_id)
+                if self.engine.settings().get('auto_enabled'):
+                    self.engine.auto_process()
+                self.engine.finish_webhook(event_id, 'processed')
+            except Exception as exc:
+                # Not retried here: the next scheduled poll scans the whole board.
+                self.engine.finish_webhook(event_id, 'failed', str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+
+    def deliver_demo_webhook(self, event, external_id):
+        """The mock board plays the external site: it signs and sends a webhook."""
+        settings = self.engine.settings()
+        if not settings.get('webhook_enabled', True):
+            return
+        if settings.get('demo_faults', {}).get('webhook_drop'):
+            self.audit('demo', 'webhook.dropped', external_id, '모의 장애 · 주기 확인에서 수집됩니다')
+            return
+        body = json.dumps({'event': event, 'external_id': str(external_id)}).encode()
+        timestamp = str(int(time.time()))
+        headers = {'x-qna-timestamp': timestamp, 'x-qna-event-id': 'demo-' + uuid.uuid4().hex,
+                   'x-qna-signature': sign_webhook(self.webhook_secret(), timestamp, body)}
+        try:
+            event_id, ident, is_new = self.receive_webhook(body, headers)
+        except HTTPException:
+            return
+        if is_new:
+            self.process_webhook(event_id, ident)
 
     def audit(self, actor, action, target='', detail=''):
         with contextlib.closing(self.engine.connect()) as db, db:
@@ -123,12 +266,17 @@ class Runtime:
     def safe_settings(self):
         values = {k: v for k, v in self.engine.settings().items()
                   if not any(word in k.lower() for word in ('password', 'secret', 'encrypted', 'api_key', 'token'))}
+        if values['mode'] == 'shop':
+            values['evaluation_passed'] = self.engine.shop_evaluation_current()
+            values['auto_enabled'] = values['auto_enabled'] and values['evaluation_passed']
         values.update(api_configured=self.engine.ai is not None,
+                      automation_categories=SHOP_AUTO_CATEGORIES if values['mode'] == 'shop' else DEMO_AUTO_CATEGORIES,
                       smtp_configured=bool(values.get('smtp_host') and values.get('smtp_to')),
-                      data_dir=str(self.folder), mode='demo',
-                      external_unavailable_reason='사용자 요청에 따라 모의 게시판만 지원합니다. 실제 사이트가 준비되면 전용 연결 모듈을 추가합니다.',
+                      data_dir=str(self.folder),
+                      external_unavailable_reason='독립된 MORU 모의 고객사이트와 HTTP API로 연결되어 있습니다.' if values.get('mode') == 'shop' else '내장 모의 게시판입니다. MORU 고객사이트는 별도 서버에서 실행합니다.',
                       usage=self.usage_summary(), ai_mode='openai' if self.engine.ai else 'demo',
-                      scheduler_error=self.scheduler_error)
+                      scheduler_error=self.scheduler_error, webhook_path=WEBHOOK_PATH, next_poll=self.next_poll,
+                      webhook_events=self.engine.webhook_events(10))
         return values
 
     def backup(self, actor='system'):
@@ -173,6 +321,12 @@ class Runtime:
                 # Password and usage records must never roll back with a content restore.
                 current_users = [dict(r) for r in db.execute('SELECT * FROM users')]
                 current_usage = [dict(r) for r in db.execute('SELECT * FROM usage')]
+                current_webhooks = [dict(r) for r in db.execute('SELECT * FROM webhook_events')]
+                current_settings = self.engine._settings(db)
+                connection_secrets = {k: current_settings[k] for k in
+                                      ('webhook_secret_encrypted', 'webhook_enabled', 'last_webhook', 'webhook_status')
+                                      if k in current_settings}
+                connection_secrets['cafe24_token_encrypted'] = current_settings.get('cafe24_token_encrypted', '')
                 sequences = {r['name']: r['seq'] for r in db.execute('SELECT * FROM sqlite_sequence')}
             snapshot = self.folder / ('.restore-' + secrets.token_hex(8))
             try:
@@ -183,23 +337,30 @@ class Runtime:
                     with contextlib.closing(self.engine.connect()) as target:
                         source.backup(target)
                 with contextlib.closing(self.engine.connect()) as db, db:
+                    self.engine.migrate_webhooks(db)
+                    db.execute("UPDATE notifications SET status='confirm',next_attempt=NULL,last_error='복구 이전 발송 결과 확인 필요' "
+                               "WHERE status IN ('pending','retry','unconfigured','sending')")
                     db.execute('DELETE FROM sessions')
                     db.execute('DELETE FROM users')
                     for row in current_users:
                         db.execute('INSERT INTO users(id,username,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?)', tuple(row[k] for k in ('id','username','password_hash','role','active','created_at')))
                     for row in current_usage:
                         db.execute('INSERT OR REPLACE INTO usage(id,month,kind,amount,status,input_tokens,output_tokens,created_at) VALUES(?,?,?,?,?,?,?,?)', tuple(row[k] for k in ('id','month','kind','amount','status','input_tokens','output_tokens','created_at')))
+                    for row in current_webhooks:
+                        db.execute('INSERT OR REPLACE INTO webhook_events(event_id,event,external_id,status,error,received_at,processed_at) VALUES(?,?,?,?,?,?,?)', tuple(row[k] for k in ('event_id','event','external_id','status','error','received_at','processed_at')))
                     for table, number in sequences.items():
                         existing = db.execute('SELECT seq FROM sqlite_sequence WHERE name=?', (table,)).fetchone()
                         if existing:
                             db.execute('UPDATE sqlite_sequence SET seq=MAX(seq,?) WHERE name=?', (number, table))
                         else:
                             db.execute('INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)', (table, number))
-                self.internal_settings({'auto_enabled': False, 'evaluation_passed': False})
+                # Restoring content must not roll back credentials or replay old deliveries.
+                self.internal_settings({**connection_secrets, 'auto_enabled': False, 'evaluation_passed': False})
                 # Apply privacy changes with offline indexing: a paid API outage must not undo deletion.
                 self.engine.ai = self.engine.rag.ai = None
                 self.engine.apply_tombstones(deleted)
                 self.configure_ai()
+                self.configure_board()
                 self.audit(actor, 'restore', name, '자동 모드 중단, 현재 사용자/사용량/삭제 기록 유지, 세션 종료')
             finally:
                 snapshot.unlink(missing_ok=True)
@@ -235,20 +396,28 @@ class Runtime:
         settings = self.engine.settings()
         if not settings.get('smtp_host') or not settings.get('smtp_to'):
             return
-        with contextlib.closing(self.engine.connect()) as db, db:
-            rows = [dict(r) for r in db.execute("SELECT * FROM notifications WHERE status IN ('pending','retry','unconfigured') AND (next_attempt IS NULL OR next_attempt<=?) ORDER BY id LIMIT 10", (utcnow(),))]
-        for row in rows:
+        for _ in range(10):
+            with self.engine.lock, contextlib.closing(self.engine.connect()) as db, db:
+                db.execute("UPDATE notifications SET status='skipped',next_attempt=NULL,last_error='이미 답변한 문의' "
+                           "WHERE status IN ('pending','retry','unconfigured') AND question_id IN "
+                           "(SELECT id FROM questions WHERE status IN ('posted','external'))")
+                row = db.execute("SELECT * FROM notifications WHERE status IN ('pending','retry','unconfigured') "
+                                 "AND (next_attempt IS NULL OR next_attempt<=?) ORDER BY id LIMIT 1", (utcnow(),)).fetchone()
+                if row is None:
+                    break
+                attempts = row['attempts'] + 1
+                db.execute("UPDATE notifications SET status='sending',attempts=? WHERE id=?", (attempts, row['id']))
             client = None
             started_data = False
             try:
                 client = self.mail_connection(settings)
+                link = f"{settings['smtp_app_url']}/#questions/{row['question_id']}"
                 msg = self.email_message(settings, f"새 문의 #{row['question_id']}",
-                                         f"문의 #{row['question_id']}이 등록되었습니다. Q&A Assistant에서 확인하세요.\n고객 원문은 알림에 포함하지 않습니다.", row['id'])
+                                         f"문의 #{row['question_id']}을 확인해 주세요.\n{link}\n문의데스크 로그인 후 확인할 수 있습니다.", row['id'])
                 started_data = True
                 client.send_message(msg)
                 status, error, delay = 'sent', '', None
             except Exception:
-                attempts = int(row.get('attempts', 0)) + 1
                 status = 'confirm' if started_data else ('failed' if attempts >= 4 else 'retry')
                 error = '전송 결과 확인 필요' if started_data else '메일 연결·인증 실패. SMTP 설정을 확인하세요.'
                 delay = (datetime.now(timezone.utc) + timedelta(minutes=(1, 5, 15)[min(attempts-1, 2)])).isoformat()
@@ -257,7 +426,7 @@ class Runtime:
                     with contextlib.suppress(Exception):
                         client.quit()
             with contextlib.closing(self.engine.connect()) as db, db:
-                db.execute('UPDATE notifications SET status=?,last_error=?,next_attempt=?,attempts=attempts+1 WHERE id=?',
+                db.execute("UPDATE notifications SET status=?,last_error=?,next_attempt=? WHERE id=? AND status='sending'",
                            (status, error, delay, row['id']))
 
     def housekeeping(self):
@@ -287,11 +456,15 @@ class Runtime:
                 self.scheduler_error = ''
             except Exception:
                 self.scheduler_error = '수집·자동 처리에 실패했습니다. 연결 상태와 문의 목록을 확인하세요.'
-            self.process_notifications()
-            self.housekeeping()
+        self.process_notifications()
+        self.housekeeping()
 
 
 def create_app(data_dir=None, scheduler=True):
+    from cafe24 import public_origin, register_cafe24_routes
+
+    origin = public_origin()
+    public_host = urlsplit(origin).hostname if origin else None
     runtime = Runtime(data_dir or default_data_dir())
     engine = runtime.engine
 
@@ -305,8 +478,10 @@ def create_app(data_dir=None, scheduler=True):
                 try:
                     await asyncio.wait_for(stop.wait(), timeout=10)
                 except asyncio.TimeoutError:
-                    seconds = max(300, min(86400, int(engine.settings().get('poll_seconds', 14400))))
-                    if time.monotonic() - last_tick >= seconds:
+                    seconds = max(300, min(86400, int(engine.settings().get('poll_seconds', 1800))))
+                    elapsed = time.monotonic() - last_tick
+                    runtime.next_poll = (datetime.now(timezone.utc) + timedelta(seconds=max(0, seconds - elapsed))).isoformat()
+                    if elapsed >= seconds:
                         await asyncio.to_thread(runtime.tick)
                         last_tick = time.monotonic()
                     else:
@@ -319,10 +494,15 @@ def create_app(data_dir=None, scheduler=True):
 
     app = FastAPI(title='Q&A Assistant', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.runtime = runtime
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost', 'testserver'])
+    allowed_hosts = ['127.0.0.1', 'localhost', 'testserver']
+    if public_host:
+        allowed_hosts.append(public_host)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
     @app.middleware('http')
     async def guard(request, call_next):
+        if public_host and request.url.hostname == public_host and request.url.scheme != 'https':
+            return JSONResponse({'detail': '공개 주소에서는 HTTPS로 접속하세요.'}, status_code=400)
         if request.method not in SAFE:
             origin = request.headers.get('origin')
             if origin and (urlsplit(origin).netloc != request.headers.get('host') or urlsplit(origin).scheme not in ('http','https')):
@@ -370,41 +550,31 @@ def create_app(data_dir=None, scheduler=True):
             raise HTTPException(403, '관리자만 사용할 수 있습니다.')
         return user
 
-    def me_data(request):
-        with contextlib.closing(engine.connect()) as db, db:
-            empty = db.execute('SELECT COUNT(*) FROM users').fetchone()[0] == 0
-        user = session(request)
-        return {'setup_required': empty, 'user': {k:v for k,v in user.items() if k != 'csrf'} if user else None, 'csrf': user['csrf'] if user else None}
+    from onboarding import register_connection_routes
+    register_connection_routes(app, runtime, admin)
+    register_cafe24_routes(app, runtime, admin, origin)
 
-    def create_session(user):
+    def me_data(request):
+        user = session(request)
+        return {'setup_required': runtime.setup_required(), 'user': {k:v for k,v in user.items() if k != 'csrf'} if user else None, 'csrf': user['csrf'] if user else None}
+
+    def create_session(user, request):
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         with contextlib.closing(engine.connect()) as db, db:
             db.execute('INSERT INTO sessions VALUES(?,?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), user['id'], csrf, time.time()+8*3600))
         response = JSONResponse({'setup_required': False, 'user': {k: user[k] for k in ('id','username','role')}, 'csrf': csrf})
-        response.set_cookie(COOKIE, token, max_age=8*3600, httponly=True, samesite='strict', path='/')
+        public_session = public_host == request.url.hostname
+        response.set_cookie(COOKIE, token, max_age=8*3600, httponly=True, secure=public_session,
+                            samesite='lax' if public_session else 'strict', path='/')
         return response
-
-    def validate_account(data):
-        name, password = str(data.get('username', '')).strip(), str(data.get('password', ''))
-        if not 2 <= len(name) <= 40 or any(c.isspace() for c in name):
-            raise ValueError('아이디는 공백 없이 2~40자로 입력하세요.')
-        if not 10 <= len(password) <= 128:
-            raise ValueError('비밀번호는 10~128자로 입력하세요.')
-        return name, password
 
     @app.get('/api/me')
     def me(request: Request):
         return me_data(request)
 
     @app.post('/api/setup')
-    def setup(data: dict):
-        name, password = validate_account(data)
-        with engine.lock, contextlib.closing(engine.connect()) as db, db:
-            if db.execute('SELECT COUNT(*) FROM users').fetchone()[0]:
-                raise HTTPException(409, '이미 초기 설정이 완료되었습니다.')
-            ident = db.execute('INSERT INTO users(username,password_hash,role,created_at) VALUES(?,?,?,?)', (name,hash_password(password),'admin',utcnow())).lastrowid
-        runtime.audit(name,'setup',ident)
-        return create_session({'id':ident,'username':name,'role':'admin'})
+    def setup():
+        raise HTTPException(403, '웹에서는 최초 관리자 계정을 등록할 수 없습니다. 서비스 관리자에게 문의하세요.')
 
     @app.post('/api/login')
     def login(request: Request, data: dict):
@@ -419,7 +589,7 @@ def create_app(data_dir=None, scheduler=True):
             runtime.login_attempts[address] = attempts + [time.time()]
             raise HTTPException(401,'아이디 또는 비밀번호가 올바르지 않습니다.')
         runtime.login_attempts.pop(address,None)
-        return create_session(dict(row))
+        return create_session(dict(row), request)
 
     @app.post('/api/logout')
     def logout(request: Request,user=Depends(authorized)):
@@ -433,12 +603,27 @@ def create_app(data_dir=None, scheduler=True):
     @app.get('/api/dashboard')
     def dashboard(user=Depends(authorized)):
         data=engine.dashboard()
-        data.update(usage=runtime.usage_summary(),ai_mode='openai' if engine.ai else 'demo',started_at=runtime.started,scheduler_error=runtime.scheduler_error)
+        data.update(usage=runtime.usage_summary(),ai_mode='openai' if engine.ai else 'demo',started_at=runtime.started,scheduler_error=runtime.scheduler_error,next_poll=runtime.next_poll)
         return data
 
     @app.get('/api/questions')
     def questions(status:str='',search:str='',user=Depends(authorized)):
         return engine.list_questions(status,search[:200])
+
+    @app.get('/api/reference-drafts')
+    def reference_drafts(user=Depends(authorized)):
+        return runtime.reference_drafts.status()
+
+    @app.post('/api/reference-drafts')
+    def prepare_reference_drafts(user=Depends(admin)):
+        return runtime.reference_drafts.start(user['username'])
+
+    @app.post('/api/knowledge/moru-faqs')
+    def import_moru_faqs(user=Depends(admin)):
+        with engine.lock:
+            if engine.settings()['mode'] != 'shop' or not engine.board:
+                raise ValueError('MORU 고객사이트를 먼저 연결해 주세요.')
+            return {'imported': runtime.reference_drafts.import_faqs(engine.board, user['username'])}
 
     @app.get('/api/questions/{ident}')
     def question(ident:int,user=Depends(authorized)):
@@ -499,7 +684,7 @@ def create_app(data_dir=None, scheduler=True):
 
     @app.post('/api/settings')
     def save_settings(data:dict,user=Depends(admin)):
-        allowed={'mode','main_url','qna_url','poll_seconds','auto_enabled','allowed_categories','reply_rules','budget_krw','smtp_host','smtp_port','smtp_user','smtp_from','smtp_to','smtp_tls',
+        allowed={'mode','main_url','qna_url','poll_seconds','webhook_enabled','auto_enabled','allowed_categories','reply_rules','budget_krw','smtp_host','smtp_port','smtp_user','smtp_from','smtp_to','smtp_tls','smtp_app_url',
                  'model','embedding_model','use_environment_key','input_token_krw','output_token_krw','embedding_token_krw'}
         values={k:v for k,v in data.items() if k in allowed}
         for name in ('budget_krw','input_token_krw','output_token_krw','embedding_token_krw'):
@@ -516,8 +701,12 @@ def create_app(data_dir=None, scheduler=True):
             raise ValueError('이메일은 TLS 연결을 사용해야 합니다.')
         if 'smtp_port' in values and not 1<=int(values['smtp_port'])<=65535:
             raise ValueError('SMTP 포트를 확인하세요.')
+        if 'smtp_app_url' in values:
+            values['smtp_app_url'] = notification_url(values['smtp_app_url'])
         with engine.lock:
-            changed_model = any(k in values and values[k]!=engine.settings().get(k) for k in ('model','embedding_model','use_environment_key')) or bool(data.get('api_key')) or bool(data.get('clear_api_key'))
+            current = engine.settings()
+            changed_mode = values.get('mode', current['mode']) != current['mode']
+            changed_model = any(k in values and values[k] != current.get(k) for k in ('model','embedding_model','use_environment_key')) or bool(data.get('api_key')) or bool(data.get('clear_api_key'))
             if changed_model:
                 values.update(auto_enabled=False)
             engine.update_settings(values,user['username'])
@@ -534,7 +723,10 @@ def create_app(data_dir=None, scheduler=True):
             if changed_model:
                 sensitive['evaluation_passed']=False
             runtime.internal_settings(sensitive)
-            runtime.configure_ai()
+            if changed_model:
+                runtime.configure_ai()
+            if changed_mode:
+                runtime.configure_board()
         return runtime.safe_settings()
 
     @app.post('/api/connection/test')
@@ -548,9 +740,33 @@ def create_app(data_dir=None, scheduler=True):
             result['automation']=engine.auto_process()
         return result
 
+    @app.post(WEBHOOK_PATH, status_code=202)
+    async def webhook(request: Request, tasks: BackgroundTasks):
+        # Server-to-server call: no session or CSRF token. The HMAC signature,
+        # timestamp window and event id replace them. Reply fast, process after.
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > WEBHOOK_MAX_BYTES:
+                raise HTTPException(413, '웹훅 본문이 너무 큽니다.')
+            body.extend(chunk)
+        body = bytes(body)
+        event_id, external_id, is_new = await asyncio.to_thread(runtime.receive_webhook, body, request.headers)
+        if is_new:
+            tasks.add_task(runtime.process_webhook, event_id, external_id)
+        return {'accepted': True, 'duplicate': not is_new}
+
+    @app.post('/api/webhook/secret')
+    def webhook_secret(user=Depends(admin)):
+        return {'secret': runtime.rotate_webhook_secret(user['username']), 'path': WEBHOOK_PATH,
+                'message': '새 비밀값은 지금만 표시됩니다. 연동할 사이트의 웹훅 설정에 입력하세요.'}
+
     @app.post('/api/evaluate')
     def evaluate(user=Depends(admin)):
         return engine.evaluate(user['username'])
+
+    @app.post('/api/evaluate/moru')
+    def evaluate_moru(data:dict,user=Depends(admin)):
+        return engine.evaluate_shop(data.get('csv'), user['username'])
 
     @app.post('/api/automation/run')
     def automate(data:dict,user=Depends(admin)):
@@ -571,7 +787,11 @@ def create_app(data_dir=None, scheduler=True):
         try:
             client=runtime.mail_connection(settings)
             try:
-                client.send_message(runtime.email_message(settings,'Q&A Assistant 알림 시험','알림 연결 시험입니다. 고객 정보는 포함하지 않습니다.',secrets.token_hex(8)))
+                client.send_message(runtime.email_message(
+                    settings, 'Q&A Assistant 알림 시험',
+                    f"알림 연결 시험입니다.\n{settings['smtp_app_url']}/#questions",
+                    secrets.token_hex(8),
+                ))
             finally:
                 client.quit()
         except Exception:
@@ -633,19 +853,23 @@ def create_app(data_dir=None, scheduler=True):
         return engine.demo_list()
 
     @app.post('/api/demo')
-    def demo_create(data:dict,user=Depends(authorized)):
+    def demo_create(data:dict,tasks:BackgroundTasks,user=Depends(authorized)):
         title,body=str(data.get('title','')).strip(),str(data.get('body','')).strip()
         if not title or not body or len(title)>200 or len(body)>12000:
             raise ValueError('제목(200자 이하)과 문의 내용(12,000자 이하)을 입력하세요.')
-        return engine.demo_create(title,body,str(data.get('category','usage')))
+        row=engine.demo_create(title,body,str(data.get('category','usage')))
+        tasks.add_task(runtime.deliver_demo_webhook,'question.created',row['id'])
+        return row
 
     @app.patch('/api/demo/{ident}')
-    def demo_edit(ident:int,data:dict,user=Depends(authorized)):
-        return engine.demo_update(ident,{k:str(v) for k,v in data.items() if k in ('body','answer','title','category')})
+    def demo_edit(ident:int,data:dict,tasks:BackgroundTasks,user=Depends(authorized)):
+        row=engine.demo_update(ident,{k:str(v) for k,v in data.items() if k in ('body','answer','title','category')})
+        tasks.add_task(runtime.deliver_demo_webhook,'question.updated',ident)
+        return row
 
     @app.post('/api/demo/fault')
     def demo_fault(data:dict,user=Depends(admin)):
-        if data.get('name') not in ('offline','auth','timeout_after_post'):
+        if data.get('name') not in ('offline','auth','timeout_after_post','webhook_drop'):
             raise ValueError('지원하지 않는 장애 유형입니다.')
         return engine.demo_update(0,{'fault':data['name'],'value':bool(data.get('value'))})
 
@@ -669,6 +893,9 @@ def create_app(data_dir=None, scheduler=True):
     @app.get('/')
     def index():
         return FileResponse(ROOT/'static'/'index.html')
+
+    from admin_routes import register_admin_page
+    register_admin_page(app, session, ROOT/'static'/'index.html')
 
     app.mount('/static',StaticFiles(directory=ROOT/'static',check_dir=False),name='static')
     return app
