@@ -1,0 +1,14 @@
+.env*
+.github/
+.venv/
+__pycache__/
+.pytest_cache/
+scripts/
+tests/
+check_customer_portal.py
+*.db*
+*.sqlite*
+*.pkl
+*.qbackup
+master-key.*
+.vercel/

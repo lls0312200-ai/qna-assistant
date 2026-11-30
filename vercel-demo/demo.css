@@ -1,0 +1,18 @@
+.demo-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+  padding: 12px clamp(16px, 3vw, 40px);
+  color: #473884;
+  background: #eeeafa;
+  border-bottom: 1px solid #ddd5f2;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.demo-banner a { color: #473884; font-weight: 700; text-decoration: underline; }
+.demo-guide { padding: 22px; }
+.demo-guide p { line-height: 1.8; }
+.demo-guide .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.demo-guide .button { min-height: 42px; }

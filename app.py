@@ -894,5 +894,8 @@ def create_app(data_dir=None, scheduler=True):
     def index():
         return FileResponse(ROOT/'static'/'index.html')
 
+    from admin_routes import register_admin_page
+    register_admin_page(app, session, ROOT/'static'/'index.html')
+
     app.mount('/static',StaticFiles(directory=ROOT/'static',check_dir=False),name='static')
     return app

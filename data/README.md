@@ -4,8 +4,21 @@
 
 | 파일 | 건수 | 내용과 출처 |
 | --- | ---: | --- |
-| `knowledge.csv` | 52 | 조은빛이 가상 의류 쇼핑몰에 맞춰 작성한 정책 FAQ. 공개 쇼핑몰 이용안내를 참고한 행에는 `source_url`과 적용 조건을 기록했다. |
-| `demo_questions.csv` | 113 | MORU 정책으로 답할 수 있는 질문과 담당자 판단이 필요한 사례를 시연하기 위해 새로 작성한 가상 문의. |
+| `knowledge.csv` | 72 | 팀이 작성한 기존 정책 FAQ 52건과 공식 공개 안내를 참고해 MORU용으로 재작성한 FAQ 20건. `source_url`, 수집일, 적용 조건과 자동 사용 여부를 기록했다. |
+| `demo_questions.csv` | 137 | 기존 가상 문의 113건과 추가 FAQ 체험용 문의 24건. 추가 문의의 ID는 `P001`~`P024`다. |
+
+2026-11-22에 추가한 `K053`~`K072`는 세탁·건조·다림질, 실측·핏, 재입고·상품 누락, 불량 상담 준비와 결제 변경 문의를 다룬다. 아래 공식 안내를 참고해 질문과 답변을 새로 작성했다. 쇼핑몰별 금액·기간·회원 혜택은 추가 FAQ에 적용하지 않았다. 개별 주문·재고·불량 판단·결제 변경 항목의 `auto_ok`는 `N`이다.
+
+| 참고한 공식 안내 | 반영한 FAQ |
+| --- | --- |
+| [유니클로 케어 라벨·세탁 안내](https://www.uniqlo.com/kr/ko/special-feature/sustainability/repair-your-lifewear/product-care-label) | K053~K058 |
+| [유니클로 제품 사이즈 측정 안내](https://faq-kr.uniqlo.com/pkb_Home_UQ_KR?id=kA0Ie000000TO06&l=ko) | K059~K061 |
+| [KKST FAQ](https://kkst2700.cafe24.com/page/faq.html) | K062~K065 |
+| [자바나스 FAQ](https://www.zavanas.com/m/faq.html?page=2) | K066~K067 |
+| [SSF SHOP 주문·결제 FAQ](https://www.ssfshop.com/public/helpdesk/faqList?searchAllCd=FAQ_ORD_PAY) | K068~K070 |
+| [무신사 반품 접수 FAQ](https://www.musinsa.com/cs/faq?ids=101) | K071~K072 |
+
+기존 MORU DB에 이번 추가분을 넣으려면 프로젝트 폴더에서 `.\.venv\Scripts\python.exe -m mock_shop.import_public_data`를 실행한다. 기존 질문·답변과 수정한 FAQ를 보존하며, 같은 ID의 자료는 중복 적재하지 않는다. 문의데스크에서는 MORU FAQ를 다시 가져오면 초안 근거에 반영된다. Vercel 데모는 기존 브라우저 데이터에 새 자료만 추가한다.
 
 이전 로컬 시연에는 AI Hub [소상공인 고객 주문 질의-응답 텍스트](https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&aihubDataSe=data&dataSetSn=102) v1.4의 의류 검증용 고객 문의를 활용했다. [AI Hub 이용 안내](https://aihub.or.kr/aihubnews/faq/list.do?currMenu=146&topMenu=104)는 원본 및 단순 가공 데이터의 재배포를 제한한다. 따라서 원문이 담긴 `evaluation.csv`, AI Hub 원본·추출 파일과 수집한 쇼핑몰 페이지 원문은 로컬에 보관한다.
 

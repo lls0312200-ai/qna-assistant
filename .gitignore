@@ -3,7 +3,12 @@ __pycache__/
 .pytest_cache/
 *.pyc
 .env
+.env.*
+!.env.example
+.vercel/
 .runtime/
+.pytest-local-*/
+.pytest-hosted-*/
 *.sqlite*
 *.db*
 *.pkl
@@ -15,6 +20,7 @@ master-key.*
 *.lock
 *.log
 test-results/
+/vercel-demo/dist/
 /data/*
 !/data/README.md
 !/data/knowledge.csv
