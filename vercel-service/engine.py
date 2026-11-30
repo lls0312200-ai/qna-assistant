@@ -185,6 +185,8 @@ class Engine:
                     data["evaluation_passed"] = False
                     data["auto_enabled"] = False
                     data["customer_auto_enabled"] = False
+                    if settings.get("quality_evaluation"):
+                        data["quality_evaluation"] = {**settings["quality_evaluation"], "stale": True}
             prospective = {**settings, **data}
             if data.get("customer_auto_enabled"):
                 if not reply_rules_ready(prospective):
@@ -269,7 +271,13 @@ class Engine:
             counts = {"review": 0, "draft": 0, "posted": 0, "confirm": 0}
             customer_questions = "FROM questions AS q JOIN customer_receipts AS c ON CAST(c.board_id AS TEXT)=q.external_id"
             counts.update({row[0]: row[1] for row in db.execute("SELECT q.status,COUNT(*) " + customer_questions + " GROUP BY q.status")})
+            metrics = self._customer_metrics(db, customer_questions)
             settings = self._settings(db)
+            evaluation = settings.get("quality_evaluation") or {}
+            summary = evaluation.get("summary") or {}
+            quality = {"status": evaluation.get("status"), "finished_at": evaluation.get("finished_at"),
+                       "stale": evaluation.get("stale"), "accuracy": summary.get("accuracy"),
+                       "recommendation": summary.get("recommendation")}
             return {"counts": counts, "connection_status": settings["connection_status"],
                     "last_sync": settings["last_sync"], "auto_enabled": settings["auto_enabled"],
                     "customer_auto_enabled": settings["customer_auto_enabled"],
@@ -278,8 +286,29 @@ class Engine:
                     "notifications": [dict(row) for row in db.execute("SELECT * FROM notifications ORDER BY id DESC LIMIT 10")],
                     "questions": [self._row(row) for row in db.execute(
                         "SELECT q.id,q.title,q.status,q.category,q.created_at " + customer_questions + " ORDER BY q.id DESC LIMIT 8")],
-                    "evaluation": settings.get("evaluation"), "mode": "demo",
+                    "evaluation": settings.get("evaluation"), "mode": "demo", "metrics": metrics,
+                    "quality": quality,
                     "customer_count": db.execute("SELECT COUNT(*) FROM customer_receipts").fetchone()[0]}
+
+    @staticmethod
+    def _customer_metrics(db, customer_questions):
+        """Operational outcomes for customer inquiries. Times are measured to the last update of a posted answer."""
+        rows = db.execute("SELECT q.status,q.created_at,q.updated_at,q.sources,q.human_confirmed " + customer_questions).fetchall()
+        posted = [row for row in rows if row["status"] == "posted"]
+        minutes = []
+        for row in posted:
+            try:
+                start = datetime.fromisoformat(str(row["created_at"]))
+                end = datetime.fromisoformat(str(row["updated_at"] or row["created_at"]))
+                minutes.append(max(0.0, (end - start).total_seconds() / 60))
+            except (TypeError, ValueError):
+                continue
+        grounded = sum(1 for row in posted if json.loads(row["sources"] or "[]"))
+        reused = db.execute("SELECT COUNT(*) FROM knowledge WHERE source_key LIKE ?", ("reply:%",)).fetchone()[0]
+        return {"total": len(rows), "answered": len(posted),
+                "automatic": sum(1 for row in posted if not row["human_confirmed"]),
+                "grounded": grounded, "knowledge_from_replies": reused,
+                "average_minutes": round(sum(minutes) / len(minutes), 1) if minutes else None}
 
     def _check_connection(self, settings):
         if settings.get("mode") != "demo":
@@ -394,6 +423,8 @@ class Engine:
         settings["customer_auto_enabled"] = False
         if settings.get('evaluation'):
             settings['evaluation'] = {**settings['evaluation'], 'passed': False, 'stale': True}
+        if settings.get('quality_evaluation'):
+            settings['quality_evaluation'] = {**settings['quality_evaluation'], 'stale': True}
         self._put_settings(db, settings)
 
     def save_knowledge(self, data, actor, is_admin):

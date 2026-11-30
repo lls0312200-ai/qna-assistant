@@ -5,15 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="소환사의 협곡 포지션별 인기 아이템과 모든 장화. 골드로 빌드를 계획하고 아이템 효과를 확인하세요.">
   <title>MORU · 협곡 아이템 상점</title>
-  <link rel="stylesheet" href="/static/customer.css">
-  <script src="/static/customer.js" defer></script>
+  <link rel="stylesheet" href="/static/customer.css?v=20261130">
+  <script src="/static/customer.js?v=20261130" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="wrap topbar-inner">
       <a class="brand" href="/shop"><span class="brand-symbol" aria-hidden="true">◇</span> MORU</a>
       <nav aria-label="상점 메뉴">
-        <a href="/shop#catalog">아이템</a><a href="/shop#faq">자주 묻는 질문</a><a href="/shop#write">문의하기</a>
+        <a href="/shop#catalog">아이템</a><a href="/shop#faq">자주 묻는 질문</a><a href="/shop#write">문의하기</a><a href="/shop#mine">내 문의</a>
       </nav>
     </div>
   </header>
@@ -79,6 +79,14 @@
         </form>
         <p id="submit-error" role="alert" hidden></p>
       </section>
+
+      <section class="panel contact" id="mine" aria-labelledby="mine-title">
+        <h2 id="mine-title">내 문의 내역</h2>
+        <p>이 브라우저에서 접수하거나 열어 본 문의예요. 다른 기기에서는 문의 확인 링크로 확인해 주세요.</p>
+        <p id="mine-status" class="catalog-status" role="status"></p>
+        <ul id="mine-list" class="mine-list"></ul>
+        <button id="mine-refresh" type="button" class="secondary">답변 상태 새로고침</button>
+      </section>
     </div>
     <section class="panel contact" id="receipt" hidden>
       <h2>문의 확인</h2>
@@ -88,11 +96,18 @@
         <button id="copy" type="button" class="primary">링크 복사</button>
         <button id="refresh" type="button" class="secondary">답변 새로고침</button>
         <a href="/shop#write">새 문의 남기기</a>
+        <a href="/shop#mine">내 문의 내역</a>
       </div>
       <div class="result" role="status" aria-live="polite">
         <strong id="receipt-title"></strong>
+        <p id="receipt-meta" class="receipt-meta"></p>
+        <p id="receipt-body" class="receipt-body" hidden></p>
         <p id="receipt-status"></p>
-        <p id="reply" hidden></p>
+        <div id="reply-block" class="reply-block" hidden>
+          <h3>MORU 답변</h3>
+          <p id="reply"></p>
+          <p id="reply-meta" class="receipt-meta"></p>
+        </div>
       </div>
     </section>
   </main>

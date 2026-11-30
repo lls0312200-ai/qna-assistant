@@ -14,7 +14,84 @@ const receiptLink = $('#receipt-link');
 const receiptStatus = $('#receipt-status');
 const submitError = $('#submit-error');
 const reply = $('#reply');
+const replyBlock = $('#reply-block');
 let pendingToken = '';
+
+// Receipt links are remembered only in this browser so a customer can find past inquiries.
+const STORE_KEY = 'moru.inquiries.v1';
+const MAX_SAVED = 20;
+let mineLoaded = false;
+const when = value => {
+  const parsed = value ? new Date(value) : null;
+  return parsed && !Number.isNaN(parsed.getTime())
+    ? parsed.toLocaleString('ko-KR', {month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '';
+};
+
+function savedInquiries() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(STORE_KEY) || '[]');
+    return Array.isArray(rows) ? rows.filter(row => row && receiptToken.test(row.token)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSaved(rows) {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(rows.slice(0, MAX_SAVED)));
+  } catch {
+    // Private windows may block storage; the receipt link still works.
+  }
+}
+
+function rememberInquiry(token, title, createdAt) {
+  const rows = savedInquiries().filter(row => row.token !== token);
+  writeSaved([{token, title: String(title || '').slice(0, 120), created_at: createdAt || new Date().toISOString()}, ...rows]);
+}
+
+function forgetInquiry(token) {
+  writeSaved(savedInquiries().filter(row => row.token !== token));
+}
+
+async function renderMine() {
+  const list = $('#mine-list');
+  const status = $('#mine-status');
+  const rows = savedInquiries();
+  list.replaceChildren();
+  if (!rows.length) {
+    status.textContent = '아직 이 브라우저에서 접수한 문의가 없어요.';
+    return;
+  }
+  status.textContent = `문의 ${rows.length}건 · 답변 상태를 확인하고 있어요.`;
+  const results = await Promise.all(rows.map(row => inquiryRequest(row.token).catch(error => ({error}))));
+  list.replaceChildren();
+  let answered = 0;
+  rows.forEach((row, index) => {
+    const result = results[index];
+    const item = make('li');
+    const open = make('a', result.title || row.title || '문의');
+    open.href = '/shop#' + row.token;
+    open.className = 'mine-title';
+    const state = make('span', result.error ? '확인 불가' : result.answered ? '답변 완료' : '확인 중');
+    state.className = 'mine-state' + (result.answered ? ' done' : '');
+    answered += Number(Boolean(result.answered));
+    const meta = make('small', [when(result.created_at || row.created_at), result.category].filter(Boolean).join(' · '));
+    const remove = make('button', '목록에서 지우기');
+    remove.type = 'button';
+    remove.className = 'secondary small';
+    remove.setAttribute('aria-label', `${open.textContent} 목록에서 지우기`);
+    remove.addEventListener('click', () => {
+      forgetInquiry(row.token);
+      renderMine();
+    });
+    const head = make('div');
+    head.className = 'mine-head';
+    head.append(open, state);
+    item.append(head, meta, remove);
+    list.append(item);
+  });
+  status.textContent = `문의 ${rows.length}건 · 답변 완료 ${answered}건`;
+}
 
 async function inquiryRequest(token, options = {}) {
   const response = await fetch('/api/customer/inquiries', {
@@ -31,15 +108,23 @@ async function showReceipt(token) {
   receiptSection.hidden = false;
   receiptLink.value = `${location.origin}/shop#${token}`;
   $('#receipt-title').textContent = '';
+  $('#receipt-meta').textContent = '';
+  $('#receipt-body').hidden = true;
   receiptStatus.textContent = '접수 내역을 확인하고 있어요.';
-  reply.hidden = true;
+  replyBlock.hidden = true;
   try {
     const result = await inquiryRequest(token);
     if (location.hash.slice(1) !== token) return;
+    rememberInquiry(token, result.title, result.created_at);
     $('#receipt-title').textContent = result.title;
-    receiptStatus.textContent = result.answered ? '답변 확인' : '접수 완료 · 담당자가 확인 중이에요.';
-    reply.hidden = !result.answered;
+    $('#receipt-meta').textContent = [result.category, when(result.created_at) && `${when(result.created_at)} 접수`]
+      .filter(Boolean).join(' · ');
+    $('#receipt-body').textContent = result.body || '';
+    $('#receipt-body').hidden = !result.body;
+    receiptStatus.textContent = result.answered ? '답변이 등록됐어요.' : '접수 완료 · 담당자가 확인 중이에요.';
+    replyBlock.hidden = !result.answered;
     reply.textContent = result.answer;
+    $('#reply-meta').textContent = result.answered && when(result.answered_at) ? `${when(result.answered_at)} 답변` : '';
   } catch (error) {
     receiptStatus.textContent = error.message;
   }
@@ -52,6 +137,10 @@ function updatePage() {
   } else {
     receiptSection.hidden = true;
     $('#shop-content').hidden = false;
+    if (!mineLoaded || token === 'mine') {
+      mineLoaded = true;
+      renderMine();
+    }
     const destination = document.getElementById(token);
     if (destination) destination.scrollIntoView();
   }
@@ -67,7 +156,9 @@ inquiryForm.addEventListener('submit', async event => {
     pendingToken = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   }
   try {
-    await inquiryRequest(pendingToken, {method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(inquiryForm)))});
+    const entry = Object.fromEntries(new FormData(inquiryForm));
+    await inquiryRequest(pendingToken, {method: 'POST', body: JSON.stringify(entry)});
+    rememberInquiry(pendingToken, entry.title);
     history.replaceState(null, '', '/shop#' + pendingToken);
     pendingToken = '';
     inquiryForm.reset();
@@ -82,6 +173,7 @@ inquiryForm.addEventListener('submit', async event => {
 });
 
 $('#refresh').addEventListener('click', updatePage);
+$('#mine-refresh').addEventListener('click', renderMine);
 $('#copy').addEventListener('click', async event => {
   try {
     await navigator.clipboard.writeText(receiptLink.value);
