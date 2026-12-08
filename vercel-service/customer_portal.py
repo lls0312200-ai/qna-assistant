@@ -142,7 +142,8 @@ def register_customer_portal(app, runtime, admin):
             if reference:
                 answer_id = f'moru-faq-{question}'
                 answer = reference['answer']
-                sources = dumps(engine._snapshot([{**reference, 'score': 1}]))
+                sources = dumps(engine._snapshot([{**reference, 'score': 1,
+                    'reason': '문의 본문이 자동 답변을 허용한 이 승인 FAQ의 질문과 정확히 일치합니다.'}]))
                 db.execute('UPDATE demo_questions SET answer=?,answer_id=? WHERE id=?', (answer, answer_id, board_id))
                 db.execute('''UPDATE questions SET status='posted',final_answer=?,external_answer_id=?,sources=?,
                     rule_version=?,rule_check='통과',decision_reason='승인 FAQ와 정확히 일치하여 자동 게시'
@@ -173,6 +174,11 @@ def register_customer_portal(app, runtime, admin):
                 'created_at': receipt['created_at'], 'answered': answered,
                 'answered_at': receipt['updated_at'] if answered else None,
                 'answer': receipt['final_answer'] if answered else ''}
+
+    @app.delete('/api/customer/inquiries')
+    def delete_inquiry(request: Request):
+        engine.delete_customer_inquiry(receipt_digest(request))
+        return {'deleted': True}
 
     @app.post('/api/knowledge/moru-candidates')
     def import_patch_faq(user=Depends(admin)):

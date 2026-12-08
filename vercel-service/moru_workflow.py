@@ -38,6 +38,14 @@ def automatic_reference(question, records, settings):
     return reference
 
 
+def hold(engine, question, actor, message):
+    """Keep the AI's explanation on the inquiry when it found no evidence; the draft itself is untouched."""
+    with closing(engine.connect()) as db, db:
+        db.execute("UPDATE questions SET decision_reason=? WHERE id=? AND draft_revision=?",
+                   (message, question["id"], question["draft_revision"]))
+        engine._audit(db, actor, "draft.evidence_not_found", question["id"])
+
+
 def prepare_draft(engine, question, actor):
     if question["status"] not in ("review", "draft"):
         raise ValueError("처리가 끝났거나 게시 확인이 필요한 문의입니다.")
@@ -46,7 +54,8 @@ def prepare_draft(engine, question, actor):
         exact = exact_reference(question, engine._active_knowledge(db))
     if exact:
         draft = exact["answer"]
-        sources = engine._snapshot([{**exact, "score": 1}])
+        sources = engine._snapshot([{**exact, "score": 1,
+                                     "reason": "문의 본문이 이 승인 FAQ의 질문과 정확히 일치해 FAQ 답변을 그대로 사용했습니다."}])
         note = "정확히 일치하는 승인 FAQ를 적용했습니다."
     elif engine.ai:
         matches = engine.search_knowledge(engine._query(question))
@@ -54,10 +63,16 @@ def prepare_draft(engine, question, actor):
             raise ValueError("승인된 참고 지식을 찾지 못했습니다. 담당자가 직접 검토해 주세요.")
         result = engine.ai.suggest(question, matches, settings["reply_rules"])
         draft = result["draft"].strip()
-        sources = engine._snapshot([row for row in matches if row["id"] in result["source_ids"]])
+        # The AI picks the evidence and says why; keep its order and reasons.
+        reasons = result.get("source_reasons") or {}
+        rows = {row["id"]: row for row in matches}
+        sources = engine._snapshot([{**rows[ident], "reason": reasons.get(ident, "")}
+                                    for ident in result["source_ids"] if ident in rows])
         note = redact(result["review_notes"]).strip()
         if not draft or not sources:
-            raise ValueError(note or "적용할 근거를 확인하지 못했습니다. 담당자가 직접 검토해 주세요.")
+            message = "AI가 승인 지식에서 이 문의에 맞는 근거를 찾지 못해 초안을 보류했습니다. " + (note or "담당자가 직접 검토해 주세요.")
+            hold(engine, question, actor, message)
+            raise ValueError(message)
         if result["needs_operator_decision"]:
             note = "조건을 확인한 뒤 담당자가 판단해야 합니다. " + note
     else:

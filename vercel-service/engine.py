@@ -251,8 +251,11 @@ class Engine:
     def question(self, question_id):
         with self.lock, closing(self.connect()) as db:
             item = self._question(db, question_id)
-        if item["status"] in ("posted", "external"):
-            return item
+            if item["status"] in ("posted", "external"):
+                return item
+            current = {row["id"]: row["version"] for row in self._active_knowledge(db)}
+        for source in item["sources"]:
+            source["current"] = current.get(source["id"]) == source["version"]
         try:
             item["matches"] = self.search_knowledge(self._query(item))
             item["search_error"] = None
@@ -416,7 +419,7 @@ class Engine:
         for row in db.execute("SELECT id,sources FROM questions WHERE status IN ('review','draft')").fetchall():
             if any(str(source["id"]) == str(knowledge_id) for source in json.loads(row["sources"])):
                 db.execute("UPDATE questions SET status='review',decision_reason=?,draft_version=NULL,draft_revision=draft_revision+1,updated_at=? WHERE id=?",
-                           ("근거 지식이 변경되어 초안을 다시 저장해야 합니다.", now(), row["id"]))
+                           ("근거 지식이 바뀌었습니다. AI로 근거를 다시 골라 초안을 확인해 주세요.", now(), row["id"]))
         settings = self._settings(db)
         settings["evaluation_passed"] = False
         settings["auto_enabled"] = False
@@ -490,8 +493,10 @@ class Engine:
         self.rebuild_index()
 
     def _snapshot(self, matches):
+        """Evidence as saved with a draft. `reason` says why the AI or the exact-match rule picked it."""
         return [{"id": item["id"], "version": item["version"], "question": item["question"],
-                 "answer": item["answer"], "source": item.get("source", ""), "score": item.get("score", 0)} for item in matches]
+                 "answer": item["answer"], "source": item.get("source", ""), "score": item.get("score", 0),
+                 "reason": str(item.get("reason") or "")} for item in matches]
 
     def save_draft(self, question_id, conclusion, reason, draft, actor, *, references=None, sources=None, decision=None):
         if not str(draft).strip() or len(str(draft)) > 20000:
@@ -506,8 +511,10 @@ class Engine:
                     if references is not None:
                         records = {item["id"]: item for item in self._active_knowledge(db)}
                         if any(ident not in records or records[ident]["version"] != version for ident, version in references):
-                            raise ValueError("선택한 지식이 변경되었거나 만료되었습니다. 근거를 다시 선택해 주세요.")
-                        sources = self._snapshot([records[ident] for ident, _ in references])
+                            raise ValueError("근거 지식이 바뀌었거나 만료되었습니다. AI로 근거를 다시 골라 주세요.")
+                        reasons = {(item["id"], item["version"]): item.get("reason", "") for item in question["sources"]}
+                        sources = self._snapshot([{**records[ident], "reason": reasons.get((ident, version), "")}
+                                                  for ident, version in references])
                     elif question["customer_received"] and question["sources"]:
                         sources = question["sources"]
                     else:
@@ -531,11 +538,13 @@ class Engine:
             question = self.question(question_id)
             if question["status"] in ("posted", "external", "sending", "confirm"):
                 raise ValueError("이 문의는 초안을 생성할 수 없는 상태입니다.")
+            # Evidence the AI already picked stays with the draft; search results only give background for the wording.
+            chosen = self._snapshot(question["sources"])
             if self.ai:
-                draft = self.ai.draft(question, conclusion, reason, question["matches"], self.settings().get("reply_rules"))
+                draft = self.ai.draft(question, conclusion, reason, chosen or question["matches"], self.settings().get("reply_rules"))
             else:
                 draft = f"안녕하세요. 문의해 주셔서 감사합니다.\n\n{str(conclusion).strip()}\n\n{str(reason).strip()}\n\n추가로 궁금한 점이 있으시면 문의해 주세요. 감사합니다."
-            sources = self._snapshot(question["matches"]) if self.ai else None
+            sources = chosen if self.ai else None
             result = self.save_draft(question_id, conclusion, reason, draft, actor, sources=sources)
             result["generation_mode"] = "openai" if self.ai else "demo_template"
             return result
@@ -703,7 +712,7 @@ class Engine:
                                    (reason, int(checks.get("rules_version", 0)), "통과" if allowed else reason, now(), question["id"]))
                     if allowed and not dry_run:
                         with closing(self.connect()) as db, db:
-                            db.execute("UPDATE questions SET draft=?,draft_version=version,sources=?,status='draft' WHERE id=?", (match["answer"], dumps(self._snapshot([match])), question["id"]))
+                            db.execute("UPDATE questions SET draft=?,draft_version=version,sources=?,status='draft' WHERE id=?", (match["answer"], dumps(self._snapshot([{**match, "reason": reason}])), question["id"]))
                         posted = self.post_answer(question["id"], actor, auto=True)
                         status = posted["status"]
                     else:
@@ -777,6 +786,30 @@ class Engine:
             self._erase_question(db, question["external_id"])
             self._audit(db, actor, "question.delete", question_id)
         self.rebuild_index()
+
+    def delete_customer_inquiry(self, token_hash):
+        """The customer withdraws an inquiry with its receipt link.
+
+        The inquiry, its draft, pending mail and unapproved knowledge candidate are removed. Knowledge an
+        administrator already approved from the reply belongs to the operator and stays."""
+        with self.lock, closing(self.connect()) as db, db:
+            receipt = db.execute("SELECT board_id FROM customer_receipts WHERE token_hash=?", (token_hash,)).fetchone()
+            if not receipt:
+                raise LookupError("접수 내역을 찾을 수 없어요. 이미 삭제됐거나 문의 확인 링크가 잘못됐어요.")
+            board_id = receipt["board_id"]
+            external_id = str(board_id)
+            row = db.execute("SELECT id FROM questions WHERE external_id=?", (external_id,)).fetchone()
+            db.execute("DELETE FROM customer_receipts WHERE token_hash=?", (token_hash,))
+            db.execute("INSERT INTO deleted_items VALUES('question',?,?) ON CONFLICT(kind,external_id) DO UPDATE SET deleted_at=excluded.deleted_at", (external_id, now()))
+            if row:
+                question_id = row["id"]
+                db.execute("DELETE FROM knowledge WHERE source_key IN (?,?) AND status='candidate'",
+                           ("demo:" + external_id, "reply:" + str(question_id)))
+                db.execute("DELETE FROM notifications WHERE question_id=?", (question_id,))
+                db.execute("DELETE FROM outbox WHERE question_id=?", (question_id,))
+                db.execute("DELETE FROM questions WHERE id=?", (question_id,))
+            db.execute("DELETE FROM demo_questions WHERE id=?", (board_id,))
+            self._audit(db, "MORU 고객센터", "customer.inquiry_deleted", row["id"] if row else "")
 
     def _erase_question(self, db, external_id):
         row = db.execute("SELECT id FROM questions WHERE external_id=?", (external_id,)).fetchone()

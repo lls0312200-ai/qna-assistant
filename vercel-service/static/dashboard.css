@@ -141,9 +141,9 @@
   .dashboard-row-arrow { display: none; }
 }
 
-.source-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-.source-actions .check-label { margin: 0; }
-.source-actions .button.small { padding: 5px 6px; }
+.source-reason { margin-top: 10px; padding: 10px 12px; border-left: 3px solid #8aa9e6; border-radius: 0 7px 7px 0; background: #f3f6fd; font-size: 11px; line-height: 1.8; color: #4d5f78; overflow-wrap: anywhere; }
+.source-reason strong { display: block; font-size: 10px; color: #3f63a5; margin-bottom: 2px; }
+.source-stale { margin-top: 8px; padding: 8px 10px; border-radius: 7px; background: #fffbf1; color: #84692e; font-size: 10px; line-height: 1.7; }
 
 .dashboard-page > .panel { margin-bottom: 17px; }
 .metric-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
