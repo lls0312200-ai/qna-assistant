@@ -356,3 +356,65 @@ def test_new_inquiry_email_notifications(tmp_path):
         assert statuses[retry_row['id']] == ('skipped', '이미 처리한 문의')
         assert statuses[999] == ('skipped', '24시간이 지난 알림')
         assert len(box) == 1
+
+
+def test_customer_can_delete_an_inquiry(tmp_path):
+    app = create_app(tmp_path, scheduler=False)
+    path = '/api/customer/inquiries'
+    with TestClient(app) as public, admin_client(app) as admin:
+        unanswered = submit_inquiry(public, '삭제할 문의', '잘못 적어서 지우고 싶어요.')
+        approved = submit_inquiry(public, '승인된 답변 문의', '리치베인은 스킬만 맞혀도 추가 피해가 들어가나요?')
+        candidate = submit_inquiry(public, '후보 답변 문의', '리치베인 추가 피해 조건을 알려 주세요.')
+        submit_inquiry(public, '남길 문의', '게임이 자꾸 튕겨요')
+        rows = {row['title']: row for row in admin.get('/api/questions', params={'channel': 'customer'}).json()}
+        assert len(rows) == 4
+        target = rows['삭제할 문의']['id']
+        assert target in {item['question_id'] for item in admin.get('/api/notifications').json()}
+
+        policy = admin.post('/api/knowledge', json={
+            'question': '리치베인은 스킬만 맞혀도 추가 피해가 들어가나요?', 'answer': '강화된 기본 공격을 적중시켜야 합니다.',
+            'category': '아이템', 'status': 'active', 'source': '시험 근거'}).json()
+        for title in ('승인된 답변 문의', '후보 답변 문의'):
+            ident = rows[title]['id']
+            draft = admin.post(f'/api/questions/{ident}/draft', json={
+                'expected_version': 1, 'draft': policy['answer'],
+                'references': [{'id': policy['id'], 'version': policy['version']}]}).json()
+            sent = admin.post(f'/api/questions/{ident}/post',
+                              json={'expected_revision': draft['draft_revision'], 'knowledge_candidate': True})
+            assert sent.status_code == 200, sent.text
+        reply_keys = {f"reply:{rows[title]['id']}" for title in ('승인된 답변 문의', '후보 답변 문의')}
+        replies = {item['source_key']: item for item in admin.get('/api/knowledge').json() if item['source_key'] in reply_keys}
+        assert len(replies) == 2
+        approved_key = f"reply:{rows['승인된 답변 문의']['id']}"
+        assert admin.post('/api/knowledge', json={**replies[approved_key], 'status': 'active'}).status_code == 200
+        settings = admin.get('/api/settings').json()
+
+        # A delete needs a well-formed receipt from this site.
+        assert public.delete(path).status_code == 400
+        assert public.delete(path, headers={**unanswered, 'Origin': 'https://other.example'}).status_code == 403
+        assert public.delete(path, headers={'X-Inquiry-Receipt': secrets.token_urlsafe(32)}).status_code == 404
+
+        assert public.delete(path, headers=unanswered).json() == {'deleted': True}
+        assert public.get(path, headers=unanswered).status_code == 404
+        assert public.delete(path, headers=unanswered).status_code == 404
+        assert admin.get(f'/api/questions/{target}').status_code == 404
+        assert target not in {item['question_id'] for item in admin.get('/api/notifications').json()}
+
+        for receipt in (approved, candidate):
+            assert public.delete(path, headers=receipt).status_code == 200
+        titles = [row['title'] for row in admin.get('/api/questions', params={'channel': 'customer'}).json()]
+        assert titles == ['남길 문의']
+        knowledge = {item['source_key']: item for item in admin.get('/api/knowledge').json()}
+        # Knowledge the administrator approved stays; the unapproved candidate with the customer's wording goes.
+        assert knowledge[approved_key]['status'] == 'active'
+        assert f"reply:{rows['후보 답변 문의']['id']}" not in knowledge
+        assert admin.get('/api/dashboard').json()['metrics']['total'] == 1
+        after = admin.get('/api/settings').json()
+        assert (after['auto_enabled'], after['evaluation_passed']) == (settings['auto_enabled'], settings['evaluation_passed'])
+
+        # Collection does not bring deleted inquiries back, and the audit log keeps who deleted them.
+        assert admin.post('/api/sync', json={}).status_code == 200
+        assert [row['title'] for row in admin.get('/api/questions', params={'channel': 'customer'}).json()] == ['남길 문의']
+        deleted = [row for row in admin.get('/api/audit').json() if row['action'] == 'customer.inquiry_deleted']
+        assert len(deleted) == 3 and str(target) in {row['target'] for row in deleted}
+        assert all(row['actor'] == 'MORU 고객센터' for row in deleted)

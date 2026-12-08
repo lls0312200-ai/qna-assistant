@@ -778,6 +778,30 @@ class Engine:
             self._audit(db, actor, "question.delete", question_id)
         self.rebuild_index()
 
+    def delete_customer_inquiry(self, token_hash):
+        """The customer withdraws an inquiry with its receipt link.
+
+        The inquiry, its draft, pending mail and unapproved knowledge candidate are removed. Knowledge an
+        administrator already approved from the reply belongs to the operator and stays."""
+        with self.lock, closing(self.connect()) as db, db:
+            receipt = db.execute("SELECT board_id FROM customer_receipts WHERE token_hash=?", (token_hash,)).fetchone()
+            if not receipt:
+                raise LookupError("접수 내역을 찾을 수 없어요. 이미 삭제됐거나 문의 확인 링크가 잘못됐어요.")
+            board_id = receipt["board_id"]
+            external_id = str(board_id)
+            row = db.execute("SELECT id FROM questions WHERE external_id=?", (external_id,)).fetchone()
+            db.execute("DELETE FROM customer_receipts WHERE token_hash=?", (token_hash,))
+            db.execute("INSERT INTO deleted_items VALUES('question',?,?) ON CONFLICT(kind,external_id) DO UPDATE SET deleted_at=excluded.deleted_at", (external_id, now()))
+            if row:
+                question_id = row["id"]
+                db.execute("DELETE FROM knowledge WHERE source_key IN (?,?) AND status='candidate'",
+                           ("demo:" + external_id, "reply:" + str(question_id)))
+                db.execute("DELETE FROM notifications WHERE question_id=?", (question_id,))
+                db.execute("DELETE FROM outbox WHERE question_id=?", (question_id,))
+                db.execute("DELETE FROM questions WHERE id=?", (question_id,))
+            db.execute("DELETE FROM demo_questions WHERE id=?", (board_id,))
+            self._audit(db, "MORU 고객센터", "customer.inquiry_deleted", row["id"] if row else "")
+
     def _erase_question(self, db, external_id):
         row = db.execute("SELECT id FROM questions WHERE external_id=?", (external_id,)).fetchone()
         if row:

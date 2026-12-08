@@ -53,13 +53,27 @@ function forgetInquiry(token) {
   writeSaved(savedInquiries().filter(row => row.token !== token));
 }
 
-async function renderMine() {
+// Deleting withdraws the inquiry on the server, so MORU staff no longer see it either.
+async function deleteInquiry(token, title) {
+  const name = title ? `'${title}' 문의를` : '이 문의를';
+  if (!confirm(`${name} 삭제할까요?\n삭제하면 MORU 담당자도 더 이상 볼 수 없고, 되돌릴 수 없어요.`)) return false;
+  const response = await fetch('/api/customer/inquiries', {method: 'DELETE', headers: {'X-Inquiry-Receipt': token}});
+  // 404 means it is already gone (deleted earlier or by staff); either way it leaves this list.
+  if (!response.ok && response.status !== 404) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(typeof result.detail === 'string' ? result.detail : '문의를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.');
+  }
+  forgetInquiry(token);
+  return true;
+}
+
+async function renderMine(notice = '') {
   const list = $('#mine-list');
   const status = $('#mine-status');
   const rows = savedInquiries();
   list.replaceChildren();
   if (!rows.length) {
-    status.textContent = '아직 이 브라우저에서 접수한 문의가 없어요.';
+    status.textContent = notice || '아직 이 브라우저에서 접수한 문의가 없어요.';
     return;
   }
   status.textContent = `문의 ${rows.length}건 · 답변 상태를 확인하고 있어요.`;
@@ -76,13 +90,19 @@ async function renderMine() {
     state.className = 'mine-state' + (result.answered ? ' done' : '');
     answered += Number(Boolean(result.answered));
     const meta = make('small', [when(result.created_at || row.created_at), result.category].filter(Boolean).join(' · '));
-    const remove = make('button', '목록에서 지우기');
+    const remove = make('button', '문의 삭제');
     remove.type = 'button';
-    remove.className = 'secondary small';
-    remove.setAttribute('aria-label', `${open.textContent} 목록에서 지우기`);
-    remove.addEventListener('click', () => {
-      forgetInquiry(row.token);
-      renderMine();
+    remove.className = 'danger';
+    remove.setAttribute('aria-label', `${open.textContent} 문의 삭제`);
+    remove.addEventListener('click', async () => {
+      remove.disabled = true;
+      try {
+        if (await deleteInquiry(row.token, open.textContent)) await renderMine('문의를 삭제했어요.');
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        remove.disabled = false;
+      }
     });
     const head = make('div');
     head.className = 'mine-head';
@@ -90,7 +110,7 @@ async function renderMine() {
     item.append(head, meta, remove);
     list.append(item);
   });
-  status.textContent = `문의 ${rows.length}건 · 답변 완료 ${answered}건`;
+  status.textContent = `${notice ? notice + ' ' : ''}문의 ${rows.length}건 · 답변 완료 ${answered}건`;
 }
 
 async function inquiryRequest(token, options = {}) {
@@ -173,6 +193,25 @@ inquiryForm.addEventListener('submit', async event => {
 });
 
 $('#refresh').addEventListener('click', updatePage);
+$('#delete').addEventListener('click', async event => {
+  const token = location.hash.slice(1);
+  if (!receiptToken.test(token)) return;
+  event.target.disabled = true;
+  try {
+    if (await deleteInquiry(token, $('#receipt-title').textContent)) {
+      history.replaceState(null, '', '/shop#mine');
+      receiptSection.hidden = true;
+      $('#shop-content').hidden = false;
+      mineLoaded = true;
+      await renderMine('문의를 삭제했어요.');
+      $('#mine').scrollIntoView();
+    }
+  } catch (error) {
+    receiptStatus.textContent = error.message;
+  } finally {
+    event.target.disabled = false;
+  }
+});
 $('#mine-refresh').addEventListener('click', renderMine);
 $('#copy').addEventListener('click', async event => {
   try {
