@@ -126,39 +126,14 @@ async function renderQuestions(root, params, selectedId) {
   const completed = ['posted', 'external'].includes(item.status);
   const confirming = ['sending', 'confirm'].includes(item.status);
   const evidence = panel(completed ? '게시 당시 근거' : '답변 근거',
-    completed ? '게시할 때 저장한 내용과 버전입니다.' : '답변에 사용한 자료를 선택해 저장하세요.');
+    completed ? '게시할 때 저장한 근거와 고른 이유입니다.' : 'AI가 승인 지식에서 고른 근거와 고른 이유입니다.');
   evidence.classList.add('evidence-panel');
-  const records = new Map((completed ? item.sources : [...item.sources, ...(item.matches || [])]).map(row => [row.id, row]));
-  const selected = new Set(item.sources.filter(row => records.get(row.id)?.version === row.version).map(row => row.id));
-  for (const row of records.values()) {
-    const source = el('div', 'source-card');
-    append(source, el('h3', '', row.question), el('p', '', row.answer),
-      el('div', 'source-origin', `${row.source || '승인 지식'} · 버전 ${row.version}`));
-    if (!completed && !confirming) {
-      const choice = check('답변 근거로 사용', String(row.id), selected.has(row.id));
-      const box = $('input', choice);
-      box.addEventListener('change', event => {
-        if (event.target.checked) selected.add(row.id);
-        else selected.delete(row.id);
-        state.dirty = true;
-      });
-      const useAnswer = button('이 답변으로 초안 쓰기', async () => {
-        const draft = $('[name=draft]');
-        if (!draft) return;
-        if (draft.value.trim() && draft.value.trim() !== row.answer.trim()
-          && !await confirmAction('초안을 바꿀까요?', '작성 중인 초안을 이 근거의 답변으로 바꿉니다.', '바꾸기')) return;
-        draft.value = row.answer;
-        box.checked = true;
-        selected.add(row.id);
-        state.dirty = true;
-        draft.focus();
-        toast('근거 답변을 초안에 넣었습니다. 조건을 확인한 뒤 저장하세요.');
-      }, 'small subtle', 'file');
-      source.append(append(el('div', 'source-actions'), choice, useAnswer));
-    }
-    evidence.append(source);
+  for (const row of item.sources) evidence.append(sourceCard(row, completed));
+  if (!item.sources.length) {
+    evidence.append(completed ? empty('저장된 근거가 없습니다', '근거 없이 게시한 답변입니다.')
+      : empty('아직 고른 근거가 없습니다', item.search_error
+        || '‘AI로 근거 고르고 초안 만들기’를 누르면 AI가 승인 지식에서 근거를 고르고, 고른 이유를 여기에 보여줍니다.'));
   }
-  if (!records.size) evidence.append(empty(completed ? '저장된 근거가 없습니다' : '일치하는 승인 지식이 없습니다', item.search_error || ''));
   if (completed) {
     append(body, el('h3', '', '게시된 답변'), el('div', 'response-block', item.final_answer),
       el('p', 'mini-note', item.human_confirmed ? '담당자 검토 후 게시' : '게시 내역'));
@@ -168,7 +143,7 @@ async function renderQuestions(root, params, selectedId) {
       await renderRoute(true);
     }, 'primary'));
   } else {
-    body.append(replyEditor(item, selected, records));
+    body.append(replyEditor(item));
   }
   if (isAdmin()) body.append(button('문의 삭제', async () => {
     if (!await confirmAction('문의를 삭제할까요?', '문의 원문과 확인 링크의 답변이 삭제됩니다.', '삭제')) return;
@@ -180,14 +155,26 @@ async function renderQuestions(root, params, selectedId) {
   layout.append(detail, evidence);
 }
 
-function replyEditor(item, selected, records) {
+function sourceCard(row, completed) {
+  const card = append(el('div', 'source-card'), el('h3', '', row.question), el('p', '', row.answer));
+  const why = append(el('div', 'source-reason'), el('strong', '', '고른 이유'),
+    el('span', '', row.reason || '이 근거를 고를 때 남긴 이유가 없습니다.'));
+  card.append(why, el('div', 'source-origin', `${row.source || '승인 지식'} · 버전 ${row.version}`));
+  if (!completed && row.current === false) {
+    card.append(el('div', 'source-stale', '이 지식이 이후 수정되었거나 만료되었습니다. AI로 근거를 다시 골라 주세요.'));
+  }
+  return card;
+}
+
+function replyEditor(item) {
   const form = el('form');
   form.addEventListener('submit', event => event.preventDefault());
   const editVersion = {expected_version: item.version, expected_revision: item.draft_revision};
+  // The evidence is what the AI picked; editing the wording keeps it.
+  const references = item.sources.map(({id, version}) => ({id, version}));
   const save = async (generate = false) => {
     const draft = $('[name=draft]', form).value.trim();
     if (!generate && !draft) throw new Error('답변 초안을 입력해 주세요.');
-    const references = [...selected].map(id => ({id, version: records.get(id).version}));
     const result = await api(`/questions/${item.id}/draft`, 'POST', {
       ...editVersion, draft, references, generate,
       conclusion: $('[name=conclusion]', form).value, reason: $('[name=reason]', form).value,
@@ -196,9 +183,16 @@ function replyEditor(item, selected, records) {
     state.dirty = false;
     return result;
   };
-  const prepare = button('승인 지식으로 초안 만들기', async () => {
-    if ((state.dirty || item.draft) && !await confirmAction('새 초안을 만들까요?', '현재 답변 내용을 새 초안으로 바꿉니다.', '초안 만들기')) return;
-    await api(`/questions/${item.id}/draft`, 'POST', {...editVersion, from_knowledge: true});
+  const prepare = button(item.sources.length ? 'AI로 근거 다시 고르기' : 'AI로 근거 고르고 초안 만들기', async () => {
+    if ((state.dirty || item.draft) && !await confirmAction('근거를 다시 고를까요?',
+      'AI가 승인 지식에서 근거를 다시 고르고, 현재 답변 내용을 새 초안으로 바꿉니다.', '다시 고르기')) return;
+    try {
+      await api(`/questions/${item.id}/draft`, 'POST', {...editVersion, from_knowledge: true});
+    } catch (error) {
+      // Show why the AI held the draft, unless that would throw away unsaved edits.
+      if (!state.dirty) await renderRoute(true);
+      throw error;
+    }
     state.dirty = false;
     await renderRoute(true);
   }, '', 'spark');

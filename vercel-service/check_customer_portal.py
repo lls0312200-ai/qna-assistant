@@ -129,6 +129,7 @@ def test_customer_workspace_uses_approved_evidence_and_exact_auto_replies(tmp_pa
         draft = generated.json()
         assert draft['draft'] == answer
         assert [record['id'] for record in draft['sources']] == [source['id']]
+        assert '정확히 일치' in draft['sources'][0]['reason']
         assert public.get('/api/customer/inquiries', headers=receipt).json()['answer'] == ''
         assert admin.post(draft_path, json={
             'expected_version': 1, 'expected_revision': 0, 'draft': '이전 화면',
@@ -154,6 +155,7 @@ def test_customer_workspace_uses_approved_evidence_and_exact_auto_replies(tmp_pa
         row, = admin.get('/api/questions', params={'channel': 'customer', 'status': 'posted'}).json()
         posted = admin.get(f"/api/questions/{row['id']}").json()
         assert posted['sources'][0]['answer'] == answer
+        assert '정확히 일치' in posted['sources'][0]['reason']
         assert 'matches' not in posted
 
 
@@ -356,6 +358,133 @@ def test_new_inquiry_email_notifications(tmp_path):
         assert statuses[retry_row['id']] == ('skipped', '이미 처리한 문의')
         assert statuses[999] == ('skipped', '24시간이 지난 알림')
         assert len(box) == 1
+
+
+class PickingAI:
+    """Stands in for OpenAI: picks FAQs out of the search results and says why."""
+    model = 'fake-picking-model'
+    embedding_model = 'test-picking-embedding'
+
+    def __init__(self, picks):
+        self.picks, self.calls, self.seen = picks, 0, []
+
+    def embed(self, texts):
+        return [RAG._demo_vector(text) for text in texts]
+
+    def suggest(self, question, sources, rules):
+        self.calls += 1
+        self.seen.append([row['id'] for row in sources])
+        picks = [ident for ident in self.picks if ident in {row['id'] for row in sources}]
+        if not picks:
+            return {'draft': '', 'source_ids': [], 'source_reasons': {}, 'needs_operator_decision': False,
+                    'review_notes': '문의한 게임 모드에 맞는 FAQ가 없습니다.'}
+        return {'draft': '승인된 FAQ 기준으로 안내드립니다.', 'source_ids': picks,
+                'source_reasons': {ident: f'문의가 FAQ {ident}의 조건과 맞습니다.' for ident in picks},
+                'needs_operator_decision': True, 'review_notes': '모드를 확인하세요.'}
+
+    def draft(self, question, conclusion, reason, sources, rules):
+        self.seen.append([row['id'] for row in sources])
+        return f'{conclusion} {reason}'
+
+
+def test_ai_picks_evidence_and_explains_why(tmp_path):
+    app = create_app(tmp_path, scheduler=False)
+    runtime = app.state.runtime
+    with TestClient(app) as public, admin_client(app, public_faq=True) as admin:
+        submit_inquiry(public, '장화 문의', '장화 두 개를 같이 사서 신을 수 있어요?', '장화')
+        row, = admin.get('/api/questions', params={'channel': 'customer'}).json()
+        path = f"/api/questions/{row['id']}/draft"
+        fake = PickingAI([])
+        runtime.engine.ai = runtime.engine.rag.ai = fake
+        matches = [item['id'] for item in admin.get(f"/api/questions/{row['id']}").json()['matches']]
+        first, second = matches[1], matches[0]
+        fake.picks = [first, second]
+
+        picked = admin.post(path, json={'expected_version': 1, 'expected_revision': 0, 'from_knowledge': True})
+        assert picked.status_code == 200, picked.text
+        item = picked.json()
+        assert [source['id'] for source in item['sources']] == [first, second]
+        assert [source['reason'] for source in item['sources']] == [
+            f'문의가 FAQ {first}의 조건과 맞습니다.', f'문의가 FAQ {second}의 조건과 맞습니다.']
+        assert all(source['current'] for source in item['sources'])
+        assert item['decision_reason'].startswith('조건을 확인한 뒤 담당자가 판단해야 합니다.')
+
+        # Editing the wording keeps the AI's evidence and reasons.
+        references = [{'id': source['id'], 'version': source['version']} for source in item['sources']]
+        edited = admin.post(path, json={'expected_version': 1, 'expected_revision': item['draft_revision'],
+                                        'draft': '고친 문장', 'references': references}).json()
+        assert [(s['id'], s['reason']) for s in edited['sources']] == [(s['id'], s['reason']) for s in item['sources']]
+        polished = admin.post(path, json={'expected_version': 1, 'expected_revision': edited['draft_revision'],
+                                          'generate': True, 'conclusion': '결론', 'reason': '이유', 'references': references})
+        assert polished.status_code == 200, polished.text
+        assert fake.seen[-1] == [first, second]
+        assert [s['reason'] for s in polished.json()['sources']] == [s['reason'] for s in item['sources']]
+
+        # When the knowledge changes, the desk says to pick again rather than saving stale evidence.
+        record = next(row for row in admin.get('/api/knowledge').json() if row['id'] == first)
+        assert admin.post('/api/knowledge', json={**record, 'answer': record['answer'] + ' (수정)'}).status_code == 200
+        stale = admin.get(f"/api/questions/{row['id']}").json()
+        assert [source['current'] for source in stale['sources']] == [False, True]
+        assert 'AI로 근거를 다시' in stale['decision_reason']
+        refused = admin.post(path, json={'expected_version': 1, 'expected_revision': stale['draft_revision'],
+                                         'draft': '고친 문장', 'references': references})
+        assert refused.status_code == 400 and 'AI로 근거를 다시' in refused.json()['detail']
+
+        # No fitting evidence: nothing is drafted and the AI's explanation stays on the inquiry.
+        submit_inquiry(public, '칼바람 문의', '칼바람 나락에서 장화 가격이 달라지나요?', '장화')
+        other = next(q for q in admin.get('/api/questions', params={'channel': 'customer'}).json()
+                     if q['title'] == '칼바람 문의')
+        fake.picks = []
+        held = admin.post(f"/api/questions/{other['id']}/draft",
+                          json={'expected_version': 1, 'expected_revision': 0, 'from_knowledge': True})
+        assert held.status_code == 400 and '근거를 찾지 못해' in held.json()['detail']
+        after = admin.get(f"/api/questions/{other['id']}").json()
+        assert after['draft'] == '' and after['sources'] == [] and after['status'] == 'review'
+        assert after['decision_reason'].endswith('문의한 게임 모드에 맞는 FAQ가 없습니다.')
+        assert 'draft.evidence_not_found' in [entry['action'] for entry in admin.get('/api/audit').json()]
+
+
+def test_openai_reply_carries_a_reason_for_each_citation():
+    import json
+    from types import SimpleNamespace
+
+    import pytest
+
+    from rag import AIClient
+
+    def client(payload):
+        seen = []
+        response = SimpleNamespace(output_text=json.dumps(payload), status='completed',
+                                   usage=SimpleNamespace(input_tokens=10, output_tokens=20))
+        ai = AIClient.__new__(AIClient)
+        ai.model = ai.embedding_model = 'test'
+        ai.budget_callback = None
+        ai.client = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: seen.append(kwargs) or response))
+        return ai, seen
+
+    sources = [{'id': 1, 'question': '장화 중복', 'answer': '하나만 장착'},
+               {'id': 2, 'question': '장화 가격', 'answer': '300골드'}]
+    args = ({'title': '장화 문의', 'body': '장화 두 개 test@example.com'}, sources, {})
+    ai, seen = client({'draft': '하나만 장착할 수 있습니다.', 'needs_operator_decision': False, 'review_notes': '',
+                       'citations': [{'id': 1, 'reason': ' 중복 장착을 묻는 문의입니다. test@example.com '},
+                                     {'id': 1, 'reason': '중복'}]})
+    result = ai.suggest(*args)
+    assert result['source_ids'] == [1]
+    assert result['source_reasons'] == {1: '중복 장착을 묻는 문의입니다. [이메일 삭제]'}
+    schema = seen[0]['text']['format']['schema']
+    assert schema['required'] == ['draft', 'citations', 'needs_operator_decision', 'review_notes']
+    assert schema['properties']['citations']['items']['properties']['id']['enum'] == [1, 2]
+    assert 'test@example.com' not in seen[0]['input'] and 'reason' in seen[0]['instructions']
+
+    ai, _ = client({'draft': '', 'needs_operator_decision': False, 'review_notes': '근거 없음', 'citations': []})
+    assert ai.suggest(*args)['source_ids'] == []
+    ai, _ = client({'draft': '답변', 'needs_operator_decision': False, 'review_notes': '',
+                    'citations': [{'id': 9, 'reason': '목록에 없는 근거'}]})
+    with pytest.raises(ValueError, match='근거·응답'):
+        ai.suggest(*args)
+    ai, _ = client({'draft': '답변', 'needs_operator_decision': False, 'review_notes': '', 'source_ids': [1]})
+    with pytest.raises(ValueError, match='근거·응답'):
+        ai.suggest(*args)
 
 
 def test_customer_can_delete_an_inquiry(tmp_path):
