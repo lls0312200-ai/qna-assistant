@@ -175,6 +175,11 @@ def register_customer_portal(app, runtime, admin):
                 'answered_at': receipt['updated_at'] if answered else None,
                 'answer': receipt['final_answer'] if answered else ''}
 
+    @app.delete('/api/customer/inquiries')
+    def delete_inquiry(request: Request):
+        engine.delete_customer_inquiry(receipt_digest(request))
+        return {'deleted': True}
+
     @app.post('/api/knowledge/moru-candidates')
     def import_patch_faq(user=Depends(admin)):
         return {'added': install_moru_faq(engine, user['username'])}
