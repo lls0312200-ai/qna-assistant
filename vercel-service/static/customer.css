@@ -49,6 +49,8 @@ button:disabled { opacity: .65; cursor: default; }
 button.primary, .button.primary { background: var(--gold); border-color: var(--gold); color: #281b16; }
 button.primary:hover, .button.primary:hover { background: #ffe0a0; }
 button.secondary, .filters button { background: transparent; border-color: #5d4e46; }
+button.danger { background: transparent; border-color: #8a5149; color: #ffc0b5; }
+button.danger:hover { border-color: #ffc0b5; color: #ffd9d2; }
 .filters button[aria-pressed="true"] { color: var(--gold); background: #392b22; border-color: #c5935b; }
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
 .catalog-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(230px, 275px); align-items: start; gap: 20px; }

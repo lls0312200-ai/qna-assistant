@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="소환사의 협곡 포지션별 인기 아이템과 모든 장화. 골드로 빌드를 계획하고 아이템 효과를 확인하세요.">
   <title>MORU · 협곡 아이템 상점</title>
-  <link rel="stylesheet" href="/static/customer.css?v=20261130">
-  <script src="/static/customer.js?v=20261130" defer></script>
+  <link rel="stylesheet" href="/static/customer.css?v=20261208">
+  <script src="/static/customer.js?v=20261208" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -90,11 +90,12 @@
     </div>
     <section class="panel contact" id="receipt" hidden>
       <h2>문의 확인</h2>
-      <p>이 링크를 저장해 두면 다른 기기에서도 답변을 확인할 수 있어요. 링크를 가진 사람은 답변을 볼 수 있으니 본인만 보관해 주세요.</p>
+      <p>이 링크를 저장해 두면 다른 기기에서도 답변을 확인할 수 있어요. 링크를 가진 사람은 답변을 보거나 문의를 삭제할 수 있으니 본인만 보관해 주세요.</p>
       <label>내 문의 링크<input id="receipt-link" readonly></label>
       <div class="actions">
         <button id="copy" type="button" class="primary">링크 복사</button>
         <button id="refresh" type="button" class="secondary">답변 새로고침</button>
+        <button id="delete" type="button" class="danger">문의 삭제</button>
         <a href="/shop#write">새 문의 남기기</a>
         <a href="/shop#mine">내 문의 내역</a>
       </div>
