@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="소환사의 협곡 포지션별 인기 아이템과 모든 장화. 골드로 빌드를 계획하고 아이템 효과를 확인하세요.">
   <title>MORU · 협곡 아이템 상점</title>
-  <link rel="stylesheet" href="/static/customer.css?v=20261208">
-  <script src="/static/customer.js?v=20261208" defer></script>
+  <link rel="stylesheet" href="/static/customer.css?v=draft-api">
+  <script src="/static/customer.js?v=draft-api" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -110,6 +110,17 @@
           <p id="reply-meta" class="receipt-meta"></p>
         </div>
       </div>
+      <section id="api-draft" class="result" aria-labelledby="api-draft-title" hidden>
+        <h3 id="api-draft-title">API 답변 초안</h3>
+        <p>공개 FAQ를 근거로 만든 검토 전 참고용 답변이에요.</p>
+        <button id="request-draft" class="secondary" type="button">초안과 근거 가져오기</button>
+        <p id="api-draft-status" role="status"></p>
+        <p id="api-draft-text" hidden></p>
+        <div id="api-draft-evidence" hidden>
+          <h4>답변 근거</h4>
+          <ul id="api-draft-sources"></ul>
+        </div>
+      </section>
     </section>
   </main>
   <footer class="wrap">

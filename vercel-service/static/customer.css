@@ -96,6 +96,12 @@ summary { cursor: pointer; }
 .result { margin-top: 17px; padding: 15px; border-radius: 10px; background: var(--field); border: 1px solid var(--line); }
 .result p { margin: 8px 0 0; }
 #reply { white-space: pre-wrap; overflow-wrap: anywhere; }
+#request-draft { margin-top: 12px; }
+#api-draft-status:empty { display: none; }
+#api-draft-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#api-draft-evidence h4 { margin-bottom: 8px; }
+#api-draft-sources { overflow-wrap: anywhere; padding-inline-start: 20px; }
+#api-draft-sources li + li { margin-top: 10px; }
 footer { display: flex; flex-wrap: wrap; gap: 10px 18px; color: var(--muted); margin-block: 54px 23px; padding-top: 16px; border-top: 1px solid var(--line); font-size: .875rem; }
 footer strong { letter-spacing: .12em; color: var(--gold); }
 @media (max-width: 1000px) {
