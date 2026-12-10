@@ -21,7 +21,7 @@ def exact_reference(question, records):
     records = [row for row in records if matching_text(row["question"]) == body]
     if len({row["answer"].strip() for row in records}) != 1:
         return None
-    same_category = [row for row in records if row["category"] == question["category"]]
+    same_category = [row for row in records if not question["category"] or row["category"] == question["category"]]
     return max(same_category, key=lambda row: row["auto_allowed"], default=None)
 
 
@@ -46,21 +46,24 @@ def hold(engine, question, actor, message):
         engine._audit(db, actor, "draft.evidence_not_found", question["id"])
 
 
-def prepare_draft(engine, question, actor):
-    if question["status"] not in ("review", "draft"):
-        raise ValueError("처리가 끝났거나 게시 확인이 필요한 문의입니다.")
-    settings = engine.settings()
-    with closing(engine.connect()) as db:
-        exact = exact_reference(question, engine._active_knowledge(db))
+class DraftHeld(ValueError):
+    def __init__(self, message, *, record_decision=False):
+        super().__init__(message)
+        self.record_decision = record_decision
+
+
+def propose_draft(engine, question, settings, records, search):
+    """Build a grounded draft without modifying any inquiry."""
+    exact = exact_reference(question, records)
     if exact:
         draft = exact["answer"]
         sources = engine._snapshot([{**exact, "score": 1,
                                      "reason": "문의 본문이 이 승인 FAQ의 질문과 정확히 일치해 FAQ 답변을 그대로 사용했습니다."}])
         note = "정확히 일치하는 승인 FAQ를 적용했습니다."
     elif engine.ai:
-        matches = engine.search_knowledge(engine._query(question))
+        matches = search(engine._query(question))
         if not matches:
-            raise ValueError("승인된 참고 지식을 찾지 못했습니다. 담당자가 직접 검토해 주세요.")
+            raise DraftHeld("승인된 참고 지식을 찾지 못했습니다. 담당자가 직접 검토해 주세요.")
         result = engine.ai.suggest(question, matches, settings["reply_rules"])
         draft = result["draft"].strip()
         # The AI picks the evidence and says why; keep its order and reasons.
@@ -71,14 +74,28 @@ def prepare_draft(engine, question, actor):
         note = redact(result["review_notes"]).strip()
         if not draft or not sources:
             message = "AI가 승인 지식에서 이 문의에 맞는 근거를 찾지 못해 초안을 보류했습니다. " + (note or "담당자가 직접 검토해 주세요.")
-            hold(engine, question, actor, message)
-            raise ValueError(message)
+            raise DraftHeld(message, record_decision=True)
         if result["needs_operator_decision"]:
             note = "조건을 확인한 뒤 담당자가 판단해야 합니다. " + note
     else:
-        raise ValueError("정확히 일치하는 승인 FAQ가 없습니다. 참고 지식을 검토해 작성하거나 관리자 설정에서 AI 연결을 완료해 주세요.")
+        raise DraftHeld("정확히 일치하는 승인 FAQ가 없습니다. 참고 지식을 검토해 작성하거나 관리자 설정에서 AI 연결을 완료해 주세요.")
     error = reply_rule_violation(engine._query(question), draft, settings)
     if error:
-        raise ValueError("생성된 초안을 보류했습니다. " + error)
+        raise DraftHeld("생성된 초안을 보류했습니다. " + error)
+    return draft, sources, note or "근거에 따라 작성한 초안 · 담당자 검토 대기"
+
+
+def prepare_draft(engine, question, actor):
+    if question["status"] not in ("review", "draft"):
+        raise ValueError("처리가 끝났거나 게시 확인이 필요한 문의입니다.")
+    settings = engine.settings()
+    with closing(engine.connect()) as db:
+        records = engine._active_knowledge(db)
+    try:
+        draft, sources, note = propose_draft(engine, question, settings, records, engine.search_knowledge)
+    except DraftHeld as error:
+        if error.record_decision:
+            hold(engine, question, actor, str(error))
+        raise
     return engine.save_draft(question["id"], question["conclusion"], question["reason"], draft, actor,
-                             sources=sources, decision=note or "근거에 따라 작성한 초안 · 담당자 검토 대기")
+                             sources=sources, decision=note)

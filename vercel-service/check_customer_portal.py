@@ -547,3 +547,67 @@ def test_customer_can_delete_an_inquiry(tmp_path):
         deleted = [row for row in admin.get('/api/audit').json() if row['action'] == 'customer.inquiry_deleted']
         assert len(deleted) == 3 and str(target) in {row['target'] for row in deleted}
         assert all(row['actor'] == 'MORU 고객센터' for row in deleted)
+
+
+def test_draft_api_accepts_an_external_server_key_without_opening_the_desk(tmp_path, monkeypatch):
+    api_key = secrets.token_urlsafe(32)
+    monkeypatch.setenv('QNA_DRAFT_API_KEY', api_key)
+    app = create_app(tmp_path, scheduler=False)
+    auth = {'Authorization': f'Bearer {api_key}'}
+    with TestClient(app) as partner, admin_client(app) as admin:
+        faq = {'question': '상담은 몇 시에 시작하나요?', 'answer': '오전 10시에 상담을 시작합니다.',
+               'category': 'usage', 'status': 'active', 'source': '상담 운영 정책'}
+        source = admin.post('/api/knowledge', json=faq).json()
+        assert partner.post('/v1/drafts', json={'question': faq['question']}).status_code == 401
+        assert partner.post('/v1/drafts', headers={'Authorization': 'Bearer wrong'},
+                            json={'question': faq['question']}).status_code == 401
+        assert partner.post('/v1/drafts', headers=auth, json={'question': '  '}).status_code == 422
+        assert partner.post('/v1/drafts', headers=auth,
+                            json={'question': faq['question'], 'source_ids': [source['id']]}).status_code == 422
+        result = partner.post('/v1/drafts', headers=auth, json={'question': faq['question']})
+        assert result.status_code == 200 and result.headers['cache-control'] == 'no-store'
+        body = result.json()
+        assert body['status'] == 'draft' and body['draft'] == faq['answer']
+        evidence, = body['evidence']
+        assert evidence['id'] == source['id'] and evidence['source'] == faq['source'] and evidence['reason']
+        held = partner.post('/v1/drafts', headers=auth, json={'question': '지난 주말에 눈이 왔나요?'}).json()
+        assert held['status'] == 'needs_review' and held['draft'] is None and not held['evidence']
+        assert partner.get('/api/questions', headers=auth).status_code == 401
+        assert admin.get('/api/questions').json() == []
+
+
+def test_moru_calls_the_draft_api_with_a_receipt_and_public_faq_scope(tmp_path, monkeypatch):
+    monkeypatch.delenv('QNA_DRAFT_API_KEY', raising=False)
+    app = create_app(tmp_path, scheduler=False)
+    runtime = app.state.runtime
+    with TestClient(app) as public, admin_client(app, public_faq=True) as admin:
+        catalog = public.get('/static/customer-data.json').json()
+        entry = next(row for row in catalog['faq'] if row['category'] == '장화')
+        approved = admin.get('/api/knowledge').json()
+        public_id = next(row['id'] for row in approved if (row['source_key'] or '').endswith(':' + entry['id']))
+        private = admin.post('/api/knowledge', json={
+            'question': entry['question'], 'answer': '공개 페이지에 표시하면 안 되는 내부 자료입니다.',
+            'category': '장화', 'status': 'active', 'source': '내부 문서',
+        }).json()
+        path = '/v1/drafts'
+        receipt = submit_inquiry(public, '장화 문의', entry['question'], '장화')
+        assert public.post(path, headers={'X-Inquiry-Receipt': secrets.token_urlsafe(32)}).status_code == 404
+        assert public.post(path, headers=receipt, json={'question': '다른 사람의 문의'}).status_code == 422
+        exact = public.post(path, headers=receipt)
+        assert exact.status_code == 200 and exact.json()['draft'] == entry['answer']
+        evidence, = exact.json()['evidence']
+        assert evidence['id'] == public_id and evidence['source'] == catalog['sources'][entry['source']]
+        for _ in range(2):
+            assert public.post(path, headers=receipt).status_code == 200
+        assert public.post(path, headers=receipt).status_code == 429
+
+        fuzzy = submit_inquiry(public, '장화 문의', entry['question'].rstrip('?') + ' 다시 알려 주세요.', '장화')
+        fake = PickingAI([public_id, private['id']])
+        runtime.engine.ai = fake
+        result = public.post(path, headers=fuzzy)
+        assert result.status_code == 200, result.text
+        assert result.json()['status'] == 'draft'
+        assert [row['id'] for row in result.json()['evidence']] == [public_id]
+        assert private['id'] not in fake.seen[-1]
+        assert all(item['status'] == 'review' for item in admin.get('/api/questions').json())
+        assert not public.get('/api/customer/inquiries', headers=fuzzy).json()['answered']
