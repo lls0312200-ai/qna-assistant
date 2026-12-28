@@ -286,20 +286,25 @@ class RAG:
             if not self.entries:
                 return []
             vector = self.ai.embed([redact(query)])[0] if self.ai else self._demo_vector(query)
-            if not self._valid_vector(vector) or len(vector) != len(self.entries[0]["vector"]):
-                raise ValueError("검색 임베딩 형식이 올바르지 않습니다.")
-            query_vector = np.asarray(vector)
-            matrix = np.asarray([item["vector"] for item in self.entries])
-            lengths = np.linalg.norm(matrix, axis=1) * np.linalg.norm(query_vector)
-            scores = np.divide(matrix @ query_vector, lengths, out=np.zeros(len(matrix)), where=lengths > 0)
-            current = {str(item["id"]): item for item in records if _active(item)}
-            result = []
-            for item, score in zip(self.entries, scores):
-                record = current.get(str(item["id"]))
-                if record:
-                    exact = normalize(query) == normalize(record["question"])
-                    result.append({**record, "score": 1.0 if exact else round(float(score), 6), "search_mode": self.model})
-            return sorted(result, key=lambda item: item["score"], reverse=True)[:max(1, min(int(limit), 50))]
+            active = [row for row in records if _active(row)]
+            return self.rank(query, vector, self.entries, active, self.model, limit)
+
+    @staticmethod
+    def rank(query, vector, entries, records, model, limit=5):
+        if not RAG._valid_vector(vector) or len(vector) != len(entries[0]["vector"]):
+            raise ValueError("검색 임베딩 형식이 올바르지 않습니다.")
+        query_vector = np.asarray(vector)
+        matrix = np.asarray([item["vector"] for item in entries])
+        lengths = np.linalg.norm(matrix, axis=1) * np.linalg.norm(query_vector)
+        scores = np.divide(matrix @ query_vector, lengths, out=np.zeros(len(matrix)), where=lengths > 0)
+        current = {str(item["id"]): item for item in records}
+        result = []
+        for item, score in zip(entries, scores):
+            record = current.get(str(item["id"]))
+            if record:
+                exact = normalize(query) == normalize(record["question"])
+                result.append({**record, "score": 1.0 if exact else round(float(score), 6), "search_mode": model})
+        return sorted(result, key=lambda item: item["score"], reverse=True)[:max(1, min(int(limit), 50))]
 
 
 class AIClient:
@@ -311,6 +316,9 @@ class AIClient:
         self.client = OpenAI(api_key=api_key, timeout=30, max_retries=0)
         self.model, self.embedding_model = model, embedding_model
         self.budget_callback = budget_callback
+
+    def close(self):
+        self.client.close()
 
     def _budget(self, stage, kind, usage):
         if self.budget_callback:

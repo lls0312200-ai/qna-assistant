@@ -492,7 +492,8 @@ class Engine:
             self._audit(db, actor, "knowledge.delete", knowledge_id)
         self.rebuild_index()
 
-    def _snapshot(self, matches):
+    @staticmethod
+    def _snapshot(matches):
         """Evidence as saved with a draft. `reason` says why the AI or the exact-match rule picked it."""
         return [{"id": item["id"], "version": item["version"], "question": item["question"],
                  "answer": item["answer"], "source": item.get("source", ""), "score": item.get("score", 0),

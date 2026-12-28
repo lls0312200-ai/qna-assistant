@@ -365,7 +365,8 @@ class PickingAI:
     model = 'fake-picking-model'
     embedding_model = 'test-picking-embedding'
 
-    def __init__(self, picks):
+    def __init__(self, picks, needs_decision=True):
+        self.needs_decision = needs_decision
         self.picks, self.calls, self.seen = picks, 0, []
 
     def embed(self, texts):
@@ -380,7 +381,7 @@ class PickingAI:
                     'review_notes': '문의한 게임 모드에 맞는 FAQ가 없습니다.'}
         return {'draft': '승인된 FAQ 기준으로 안내드립니다.', 'source_ids': picks,
                 'source_reasons': {ident: f'문의가 FAQ {ident}의 조건과 맞습니다.' for ident in picks},
-                'needs_operator_decision': True, 'review_notes': '모드를 확인하세요.'}
+                'needs_operator_decision': self.needs_decision, 'review_notes': '모드를 확인하세요.'}
 
     def draft(self, question, conclusion, reason, sources, rules):
         self.seen.append([row['id'] for row in sources])
@@ -604,6 +605,9 @@ def test_moru_calls_the_draft_api_with_a_receipt_and_public_faq_scope(tmp_path, 
         fuzzy = submit_inquiry(public, '장화 문의', entry['question'].rstrip('?') + ' 다시 알려 주세요.', '장화')
         fake = PickingAI([public_id, private['id']])
         runtime.engine.ai = fake
+        held = public.post(path, headers=fuzzy).json()
+        assert held['status'] == 'needs_review' and held['draft'] is None
+        fake.needs_decision = False
         result = public.post(path, headers=fuzzy)
         assert result.status_code == 200, result.text
         assert result.json()['status'] == 'draft'

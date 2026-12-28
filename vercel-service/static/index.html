@@ -10,7 +10,7 @@
   <script src="/static/onboarding.js" defer></script>
   <link rel="stylesheet" href="/static/dashboard.css?v=20261208">
   <script src="/static/workspace.js?v=20261208" defer></script>
-  <script src="/static/app.js?v=20261208" defer></script>
+  <script src="/static/app.js?v=workspaces1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#content">본문으로 건너뛰기</a>
@@ -23,7 +23,7 @@
       <div class="sidebar-bottom"><div class="local-dot">로컬 작업 공간</div><p>검토부터 답변까지,<br>정확한 안내를 함께 만듭니다.</p><div id="user-panel"></div></div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><div class="breadcrumb">워크스페이스 <span>/</span> <strong id="page-label">대시보드</strong></div><div class="topbar-right"><a class="text-button" href="/shop">MORU 고객센터</a><a href="/admin" id="admin-entry" class="text-button" hidden>관리자 로그인</a><span class="today" id="today"></span><button id="logout" class="text-button">로그아웃</button></div></header>
+      <header class="topbar"><div class="breadcrumb">워크스페이스 <span>/</span> <strong id="page-label">대시보드</strong></div><div class="topbar-right"><a class="text-button" href="/shop">MORU 고객센터</a><a href="/admin/workspaces" class="text-button" id="workspace-entry" hidden>API 고객사</a><a href="/admin" id="admin-entry" class="text-button" hidden>관리자 로그인</a><span class="today" id="today"></span><button id="logout" class="text-button">로그아웃</button></div></header>
       <main id="content" tabindex="-1"></main>
       <footer class="footer"><span>문의 데스크</span><span>MORU 고객 문의 운영</span></footer>
     </div>

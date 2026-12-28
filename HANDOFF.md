@@ -23,6 +23,8 @@ python -m venv .venv
 
 기존 복제본은 변경 사항을 먼저 보관하고 `git switch dev`, `git pull --ff-only origin dev`로 갱신한다. 팀 작업은 `dev`에서 작업 브랜치를 만들어 PR을 올린다. GitHub의 기본 브랜치 `master`는 소유자가 검토한 뒤 반영한다. 2026-11-30 현재 GitHub에서 이 방침을 강제하는 브랜치 보호 규칙은 확인되지 않았다.
 
+API 고객사 가입과 키 발급은 `/developers`, 고객사별 한도와 월 AI 예산 설정은 문의데스크 관리자 전용 `/admin/workspaces`에서 한다. 신규 고객사는 빈 FAQ 목록과 AI 예산 0원으로 시작한다. [연동 가이드](vercel-service/README.md)에서 `POST /v1/drafts` 호출과 응답 처리, 데이터 저장 방법을 확인할 수 있다.
+
 ## 2. 무슨 서비스인가
 
 문의데스크는 같은 질문을 반복해서 처리하는 운영자와 CS 담당자를 위한 웹 서비스다. 기존 Q&A와 운영 중 쌓인 답변을 승인된 지식으로 모아 새로운 문의의 근거로 사용한다. MORU는 실제 고객사 사이트 대신 팀이 직접 만든 모의 고객 사이트로, 고객 관점에서 상품을 보고 문의를 접수한다. 서비스는 OpenAI API 키를 기반으로 동작한다. 웹 운영을 검증한 뒤 모바일 앱의 범위를 결정한다.
@@ -77,7 +79,7 @@ $rootTest = Join-Path (Get-Location).Path ('.pytest-local-' + [guid]::NewGuid().
 .\.venv\Scripts\python.exe -m pytest -q tests --basetemp $rootTest
 Push-Location vercel-service
 $hostedTest = Join-Path (Split-Path (Get-Location).Path) ('.pytest-hosted-' + [guid]::NewGuid().ToString('n'))
-..\.venv\Scripts\python.exe -m pytest -q check_customer_portal.py --basetemp $hostedTest
+..\.venv\Scripts\python.exe -m pytest -q check_customer_portal.py check_workspaces.py --basetemp $hostedTest
 Pop-Location
 .\.venv\Scripts\python.exe vercel-demo/build.py
 node vercel-demo/check.mjs
