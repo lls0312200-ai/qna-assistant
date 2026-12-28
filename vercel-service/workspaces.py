@@ -159,14 +159,20 @@ class WorkspaceStore:
     def begin_call(self, token_hash):
         with self.transaction(True) as db:
             space, key_id = self.token_owner(db, token_hash)
-            wid, month = space['id'], period()
+            from billing import active_pass, apply_limits
+
+            wid = space['id']
+            paid = active_pass(db, wid)
+            space = apply_limits(space, paid)
+            month = paid['order_id'] if paid else period()
+            retry = paid['valid_until'] - int(time.time()) if paid else month_wait()
             hour = int(time.time() // 3600)
             db.execute(
                 'INSERT INTO api_months(workspace_id,month) VALUES(?,?) ON CONFLICT DO NOTHING', (wid, month)
             )
             row = db.execute('SELECT * FROM api_months WHERE workspace_id=? AND month=?', (wid, month)).fetchone()
             if row['calls'] >= space['monthly_limit']:
-                raise limited('이번 달 API 호출 한도를 모두 사용했습니다.', month_wait())
+                raise limited('이용 기간의 API 호출 한도를 모두 사용했습니다.', retry)
             count = row['hour_calls'] if row['hour_id'] == hour else 0
             if count >= space['hourly_limit']:
                 raise limited('시간당 API 호출 한도를 모두 사용했습니다.', (hour + 1) * 3600 - int(time.time()))
@@ -233,12 +239,19 @@ class WorkspaceStore:
                     space, _ = self.token_owner(db, token_hash)
                     if space['id'] != wid:
                         raise denied()
+                    from billing import active_pass, apply_limits
+
+                    paid = active_pass(db, wid)
+                    if (paid['order_id'] if paid else period()) != month:
+                        raise HTTPException(409, '이용 기간이 변경되었습니다. 다시 요청하세요.')
+                    space = apply_limits(space, paid)
                     spent = db.execute(
                         'SELECT COALESCE(SUM(amount),0) FROM api_costs WHERE workspace_id=? AND month=?',
                         (wid, month),
                     ).fetchone()[0]
                     if spent + units > space['budget_krw'] * SCALE:
-                        raise limited('월 AI 예산이 부족합니다. 한도를 확인해 주세요.', month_wait())
+                        retry = paid['valid_until'] - int(time.time()) if paid else month_wait()
+                        raise limited('AI 예산이 부족합니다. 한도를 확인해 주세요.', retry)
                     db.execute(
                         'INSERT INTO api_costs VALUES(?,?,?,?,?,?,?,?,?)',
                         (
@@ -275,22 +288,37 @@ class WorkspaceStore:
             f"""
             SELECT w.id,w.name,w.username,w.monthly_limit,w.hourly_limit,w.budget_krw,w.enabled,
                    m.calls,m.hour_id,m.hour_calls,m.drafts,m.reviews,m.failures,
+                   p.plan,p.valid_until,p.hourly_limit AS paid_hourly,p.monthly_limit AS paid_monthly,
+                   p.budget_krw AS paid_budget,
                    COALESCE(SUM(c.amount),0) AS amount,
                    SUM(CASE WHEN c.status <> 'settled' THEN c.amount ELSE 0 END) AS pending,
                    SUM(CASE WHEN c.status = 'settled' THEN c.input_tokens+c.output_tokens ELSE 0 END) AS tokens
             FROM api_workspaces w
-            LEFT JOIN api_months m ON m.workspace_id=w.id AND m.month=?
-            LEFT JOIN api_costs c ON c.workspace_id=w.id AND c.month=?
+            LEFT JOIN api_orders p ON p.workspace_id=w.id AND p.mode='live' AND p.status='paid' AND p.valid_until>?
+            LEFT JOIN api_months m ON m.workspace_id=w.id AND m.month=COALESCE(p.order_id,?)
+            LEFT JOIN api_costs c ON c.workspace_id=w.id AND c.month=COALESCE(p.order_id,?)
             {scope}
             GROUP BY w.id,w.name,w.username,w.monthly_limit,w.hourly_limit,w.budget_krw,w.enabled,
-                     m.calls,m.hour_id,m.hour_calls,m.drafts,m.reviews,m.failures
+                     m.calls,m.hour_id,m.hour_calls,m.drafts,m.reviews,m.failures,
+                     p.plan,p.valid_until,p.hourly_limit,p.monthly_limit,p.budget_krw
             ORDER BY w.id DESC
             """,
-            (month, month, wid) if wid is not None else (month, month),
+            (int(time.time()), month, month) + ((wid,) if wid is not None else ()),
         )
         return [
             {
-                **{k: row[k] for k in ('id', 'name', 'username', 'monthly_limit', 'hourly_limit', 'budget_krw')},
+                **{k: row[k] for k in ('id', 'name', 'username')},
+                'base_limits': {k: row[k] for k in ('monthly_limit', 'hourly_limit', 'budget_krw')},
+                'hourly_limit': row['paid_hourly'] if row['plan'] else row['hourly_limit'],
+                'monthly_limit': row['paid_monthly'] if row['plan'] else row['monthly_limit'],
+                'budget_krw': row['paid_budget'] if row['plan'] else row['budget_krw'],
+                'plan': row['plan']
+                or (
+                    'free'
+                    if (row['monthly_limit'], row['hourly_limit'], row['budget_krw']) == (100, 60, 0)
+                    else 'custom'
+                ),
+                'valid_until': row['valid_until'],
                 'enabled': bool(row['enabled']),
                 'usage': {
                     'month': month,
@@ -445,6 +473,20 @@ def register_workspaces(app, runtime, admin, root):
             ).fetchone()
         ):
             raise HTTPException(401, 'API 고객사 계정으로 다시 로그인해 주세요.')
+
+    from billing import register_billing
+    from workspace_quality import register_quality
+
+    register_billing(app, store, workspace_session, lock_session)
+    register_quality(app, runtime, workspace_session, lock_session)
+
+    @app.get('/developers/docs', include_in_schema=False)
+    def docs():
+        return FileResponse(root / 'static' / 'api-docs.html')
+
+    @app.get('/developers/plans', include_in_schema=False)
+    def pricing():
+        return FileResponse(root / 'static' / 'plans.html', headers={'Cache-Control': 'no-store'})
 
     @app.get(base)
     def me(s=workspace_session):

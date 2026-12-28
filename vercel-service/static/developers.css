@@ -109,3 +109,79 @@ dialog::backdrop{background:#16193163}
   #metrics{padding:18px 0}
   .limits{grid-template-columns:1fr}
 }
+
+.bar>a:not(.brand){font-size:14px;font-weight:650;white-space:nowrap}
+.bar>a:hover,.portal-links a:hover,.docs nav a:hover{text-decoration:underline}
+#quality,.docs section{scroll-margin-top:18px}
+select{font:inherit;font-weight:400;padding:11px;border:1px solid #d9deeb;border-radius:10px;color:inherit;background:#fff;width:100%}
+.portal-links,.samples{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:14px 0 0;font-weight:650;font-size:14px}
+.portal-links a:first-child{background:#ebe9ff;padding:6px 12px;border-radius:8px}
+#case-form{grid-template-columns:1.6fr 1.1fr 1fr auto;align-items:end;margin:16px 0 0}
+#case-form button{padding:12px 15px}
+#score{background:#f1f0ff;border-radius:12px;padding:14px 18px;color:#3f358e;font-weight:700}
+.hint{font-size:13px}
+#cases details{margin-top:10px}
+#cases details p{max-height:280px}
+summary{cursor:pointer;font-weight:650}
+.badge{display:inline-block;font-weight:650;font-size:13px;color:#5146a8;background:#eeebff;border-radius:8px;padding:5px 10px}
+.badge.muted{color:var(--muted);background:#eff1f7}
+.badge.good{background:#e2f6ec;color:#116a4b}
+.badge.bad{background:#fff0ec;color:#ab3942}
+.page-intro{text-align:center;padding:20px 0 24px}
+.page-intro h1{font-size:clamp(28px,4vw,40px);line-height:1.35;margin:10px auto 14px}
+.page-intro>p:last-child{font-size:16px;word-break:keep-all}
+#plan-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.plan{display:flex;flex-direction:column;min-height:330px;padding:28px}
+.plan.selected{border:2px solid var(--accent);padding:27px}
+.plan .title{min-height:32px}
+.plan h2{font-size:21px}
+.plan .price{margin:20px 0;color:var(--muted);font-size:14px}
+.price strong{font-size:32px;color:var(--ink);letter-spacing:-.045em}
+.plan ul{list-style:none;padding:18px 0 0;border-top:1px solid var(--line);margin:0 0 20px}
+.plan li{margin:0 0 8px}
+.plan li::before{content:'✓';margin-right:10px;color:var(--accent);font-weight:bold}
+.plan button,.cta{width:100%;margin-top:auto;text-align:center}
+.cta{background:var(--accent);color:white;border-radius:10px;font-size:14px;font-weight:700;padding:12px}
+.help details{margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
+.help p{margin-bottom:0}
+.docs{display:grid;grid-template-columns:200px minmax(0,1fr);gap:38px;max-width:1070px}
+.docs nav{position:sticky;top:28px;display:grid;gap:15px;padding-top:7px}
+.docs nav a{color:var(--muted);font-weight:600;font-size:14px}
+.docs nav a:last-child{color:var(--accent)}
+.docs h1{font-size:38px}
+.docs h2{font-size:22px}
+.docs ol{padding-left:24px}
+.docs li,.docs p,.docs dd{font-size:15px;line-height:1.85;word-break:keep-all;overflow-wrap:anywhere}
+.docs li{margin:8px 0}
+.docs pre{max-height:none;overflow:auto;padding:22px;margin-bottom:2px}
+.docs #start{padding-bottom:13px}
+.docs dt{font-weight:700}
+.docs dd{margin:4px 0 12px;color:var(--muted)}
+.samples{gap:7px}
+.samples button[aria-pressed=true]{color:white;background:var(--accent)}
+.samples #copy{margin-left:auto}
+@media(max-width:930px){
+  #case-form{grid-template-columns:1fr 1fr}
+  .docs{display:block}
+  .docs nav{position:static;display:flex;flex-wrap:wrap;gap:8px 14px;margin-bottom:24px}
+  .docs nav strong{display:none}
+  #plan-grid{gap:10px}
+  .plan,.plan.selected{padding:18px}
+  .price strong{font-size:26px}
+}
+@media(max-width:720px){
+  .bar{flex-wrap:wrap;min-height:64px;height:auto;padding-top:10px;padding-bottom:10px;gap:8px}
+  .bar>a:not(.brand){font-size:12px}
+  #case-form,#plan-grid{grid-template-columns:1fr}
+  #plan-grid{gap:0}
+  .plan{min-height:auto;padding:23px}
+  .plan .price{margin:8px 0 12px}
+  .plan ul{margin-bottom:8px}
+  .page-intro{padding-top:2px}
+  .page-intro>p:last-child{font-size:14px}
+  .docs h1{font-size:30px}
+  .docs .card{padding:17px}
+  .docs pre{padding:14px;font-size:12px}
+  .samples button{padding:8px;font-size:12px}
+  .portal-links{gap:12px;font-size:13px}
+}

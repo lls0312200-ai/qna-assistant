@@ -28,6 +28,67 @@ def register_draft_api(app, runtime):
     # A separate, local search index prevents receipt requests from indexing internal knowledge.
     public_search = RAG(runtime.folder / 'public-faq-search', runtime.key)
 
+    @app.get('/v1/openapi.json', include_in_schema=False)
+    def draft_contract():
+        return {
+            'openapi': '3.1.0',
+            'info': {'title': '문의데스크 답변 초안 API', 'version': '1.0.0'},
+            'components': {'securitySchemes': {'serverKey': {'type': 'http', 'scheme': 'bearer'}}},
+            'paths': {
+                '/v1/drafts': {
+                    'post': {
+                        'operationId': 'createDraft',
+                        'security': [{'serverKey': []}],
+                        'requestBody': {
+                            'required': True,
+                            'content': {'application/json': {'schema': DraftInput.model_json_schema()}},
+                        },
+                        'responses': {
+                            '200': {
+                                'description': '검토용 초안 또는 검토 요청',
+                                'content': {
+                                    'application/json': {
+                                        'schema': {
+                                            'type': 'object',
+                                            'required': ['status', 'draft', 'evidence', 'review_note'],
+                                            'properties': {
+                                                'status': {'type': 'string', 'enum': ['draft', 'needs_review']},
+                                                'draft': {'type': ['string', 'null']},
+                                                'review_note': {'type': 'string'},
+                                                'evidence': {
+                                                    'type': 'array',
+                                                    'items': {
+                                                        'type': 'object',
+                                                        'required': ['id', 'question', 'source', 'reason'],
+                                                        'properties': {
+                                                            k: {'type': 'integer' if k == 'id' else 'string'}
+                                                            for k in ('id', 'question', 'source', 'reason')
+                                                        },
+                                                    },
+                                                },
+                                            },
+                                        }
+                                    }
+                                },
+                            },
+                            **{
+                                str(code): {'description': desc}
+                                for code, desc in {
+                                    401: '키 확인 필요',
+                                    403: '허용되지 않은 출처',
+                                    409: '근거 또는 이용 기간 변경',
+                                    413: '본문 크기 초과',
+                                    422: '입력 오류',
+                                    429: '사용 한도 도달',
+                                    503: 'AI 연결 오류',
+                                }.items()
+                            },
+                        },
+                    }
+                }
+            },
+        }
+
     @app.post('/v1/drafts')
     def create_draft(request: Request, data: DraftInput | None = None):
         authorization = request.headers.get('Authorization')

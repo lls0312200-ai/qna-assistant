@@ -30,7 +30,7 @@ jobs:
         run: python -m pytest -q tests -p no:cacheprovider
       - name: Hosted service tests
         working-directory: vercel-service
-        run: python -m pytest -q check_customer_portal.py check_workspaces.py -p no:cacheprovider
+        run: python -m pytest -q check_customer_portal.py check_workspaces.py check_commercial.py -p no:cacheprovider
       - name: Browser script syntax
         shell: bash
         run: |

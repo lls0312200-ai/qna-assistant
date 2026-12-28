@@ -422,6 +422,13 @@ def create_app(data_dir=None, scheduler=True, *, store=None, master_key=None,
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'"
+        if request.url.path == '/developers/plans':
+            response.headers['Content-Security-Policy'] = (
+                "default-src 'self'; script-src 'self' https://js.tosspayments.com; "
+                "style-src 'self'; img-src 'self' data:; connect-src 'self' https://*.tosspayments.com; "
+                "frame-src https://*.tosspayments.com; frame-ancestors 'none'; "
+                "form-action 'self' https://*.tosspayments.com; base-uri 'self'"
+            )
         if api_request:
             response.headers['Cache-Control'] = 'no-store'
         return response

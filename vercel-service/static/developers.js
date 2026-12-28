@@ -2,7 +2,11 @@
 const $ = selector => document.querySelector(selector);
 const base = '/api/workspace';
 const management = location.pathname === '/admin/workspaces';
-let csrf = '', signingUp = false, editing = null;
+let csrf = '', signingUp = location.hash === '#register', editing = null;
+const names = {free:'무료',starter:'스타터',pro:'프로',custom:'맞춤'};
+const due = stamp => new Date(stamp*1000).toLocaleDateString('ko-KR');
+let cases = [], evaluating = false;
+const evalURL = base+'/evaluations';
 const format = value => value.toLocaleString('ko-KR', {maximumFractionDigits: 4});
 function el(tag, text, cls) {
   const entry = document.createElement(tag);
@@ -120,7 +124,7 @@ function drawFaqs(faqs) {
       await api(base+'/faqs/'+f.id,'DELETE');
       await load();
     });
-    box.append(row(f.question,f.answer,[action(el('button','수정'),()=>editor(f)),remove]));
+    box.append(row(f.question,'#'+f.id+' · '+f.answer,[action(el('button','수정'),()=>editor(f)),remove]));
   }
   const payload = {question:faqs[0]?.question || '주말에도 상담할 수 있나요?'};
   if (faqs[0]?.category) payload.category = faqs[0].category;
@@ -137,15 +141,16 @@ function draw(space) {
   $('#auth').hidden = true;
   $('#portal').hidden = $('#logout').hidden = false;
   $('#workspace-name').textContent = space.name;
+  $('#plan-label').textContent = names[space.plan]+' · 요금제 관리 →';
   $('#account').textContent = 'API 워크스페이스  /  '+space.username;
   const u = space.usage;
   const box = $('#metrics');
   box.replaceChildren();
   for (const [title, value, unit, detail] of [
-    ['이번 달 호출',u.calls,' / '+format(space.monthly_limit)+'건','이번 시간 '+format(u.hour_calls)+' / '+format(space.hourly_limit)+'건'],
+    [space.valid_until?'이용권 호출':'이번 달 호출',u.calls,' / '+format(space.monthly_limit)+'건','이번 시간 '+format(u.hour_calls)+' / '+format(space.hourly_limit)+'건'],
     ['생성한 초안',u.drafts,'건','검토 요청 '+format(u.reviews)+'건  ·  오류 '+format(u.failures)+'건'],
     ['AI 예상 비용',u.estimated_krw,' / '+format(space.budget_krw)+'원','정산 대기 '+format(u.pending_krw)+'원 포함'],
-    ['AI 사용량',u.tokens,' 토큰',space.budget_krw ? '월 예산 범위에서 사용' : 'FAQ 일치 방식만 사용']
+    ['AI 사용량',u.tokens,' 토큰',space.budget_krw ? '예산 범위에서 사용' : 'FAQ 일치 방식만 사용']
   ]) {
     const stat = el('article');
     const metric = el('div');
@@ -153,15 +158,31 @@ function draw(space) {
     stat.append(el('span',title),metric,el('small',detail));
     box.append(stat);
   }
-  $('#meter-info').textContent = u.month+' UTC 기준입니다. ' + (space.budget_krw ? '예상 비용은 운영자가 설정한 단가 기준입니다.' : '표현이 다른 질문에 AI를 사용하려면 운영자에게 예산 배정을 요청하세요.');
+  $('#meter-info').textContent = (space.valid_until?'이용권 만료일 '+due(space.valid_until)+' · ':u.month+' UTC 기준입니다. ') + (space.budget_krw ? '예상 비용은 운영자가 설정한 단가 기준입니다.' : '표현이 다른 질문에 AI를 사용하려면 운영자에게 예산 배정을 요청하세요.');
   drawKeys(space.keys);
   drawFaqs(space.faqs);
+  const options = $('#expected');
+  const selected = options.value;
+  options.replaceChildren(new Option('담당자 검토로 넘기기',''));
+  for (const f of space.faqs) {
+    const option=new Option((f.category?'['+f.category+'] ':'')+f.question,f.id);
+    option.dataset.category=f.category;
+    options.append(option);
+  }
+  options.value=selected;
+  if (options.selectedIndex<0) options.selectedIndex=0;
+  updatePhrase();
   for (const k of ['tone','exception_policy']) $('#rules').elements[k].value = space.rules[k];
 }
 async function load() {
   const workspace = await api(base);
   csrf = workspace.csrf;
+  const initial=$('#portal').hidden;
   draw(workspace);
+  await drawQuality();
+  if (initial && location.hash && ['#quality','#new-faq','#new-key'].includes(location.hash)) {
+    document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  }
 }
 async function admin() {
   $('#area').textContent = 'API 고객사 관리';
@@ -174,14 +195,15 @@ async function admin() {
   for (const c of customers) {
     const card = el('form',undefined,'card');
     const u = c.usage;
-    card.append(el('h2',c.name+'  /  '+c.username),
-      el('p','월 '+format(u.calls)+'건  ·  이번 시간 '+u.hour_calls+'건  ·  초안 '+u.drafts+'건  ·  검토 '+u.reviews+'건  ·  오류 '+u.failures+'건'),
+    card.append(el('h2',c.name+'  /  '+c.username+'  ·  '+names[c.plan]),
+      el('p',c.valid_until?'만료 '+due(c.valid_until)+' · 이용권 '+format(c.monthly_limit)+'건 · AI 예산 '+format(c.budget_krw)+'원':'기본 한도 적용 중'),
+      el('p','사용 '+format(u.calls)+'건  ·  이번 시간 '+u.hour_calls+'건  ·  초안 '+u.drafts+'건  ·  검토 '+u.reviews+'건  ·  오류 '+u.failures+'건'),
       el('p','예상 '+format(u.estimated_krw)+'원 (대기 '+format(u.pending_krw)+'원 포함)  ·  '+format(u.tokens)+' 토큰'));
     const line = el('div',undefined,'limits');
     for (const [key,title,max] of [['hourly_limit','시간당 호출 한도',100000],['monthly_limit','월 호출 한도',10000000],['budget_krw','월 AI 예산 (원)',1000000]]) {
       const label = el('label',title);
       const input = el('input');
-      Object.assign(input,{name:key,type:'number',min:key==='budget_krw'?0:1,max,value:c[key],required:true});
+      Object.assign(input,{name:key,type:'number',min:key==='budget_krw'?0:1,max,value:c.base_limits[key],required:true});
       label.append(input);
       line.append(label);
     }
@@ -207,7 +229,7 @@ action('#identity',async e=>{
   e.target.reset();
   await load();
 },'submit');
-action('#logout',async()=>{ await api(base+'/logout','POST'); location.reload(); });
+action('#logout',async()=>{ await api(base+'/logout','POST'); history.replaceState(null,'',location.pathname); location.reload(); });
 action('#new-faq',()=>editor(null));
 action('#editor',async e=>{
   await api(base+'/faqs'+(editing?'/'+editing:''),editing?'PUT':'POST',fields(e.target));
@@ -242,7 +264,74 @@ action('#refresh',load);
 action('#reload-admin',admin);
 window.addEventListener('pageshow', e=>{ if (e.persisted) location.reload(); });
 if (management) admin().catch(e=>message(e.message,true));
-else api(base).then(space=>{csrf=space.csrf;draw(space);}).catch(e=>{
+else load().catch(e=>{
+  if (csrf) {message(e.message,true);return;}
+  selectMode();
   $('#auth').hidden=false;
   if (e.status !== 401) message(e.message,true);
 });
+
+function updatePhrase() {
+  const field = $('#case-form').elements.phrase;
+  field.disabled=!$('#expected').value;
+  if (field.disabled) field.value='';
+}
+$('#expected').addEventListener('change',updatePhrase);
+async function drawQuality() {
+  const report=await api(evalURL);
+  cases=report.cases;
+  const box=$('#cases');
+  box.replaceChildren();
+  $('#score').textContent=report.checked?
+    '통과율 '+report.pass_rate+'%   ·   '+report.checked+'건 중 '+report.passed+'건 통과   ·   전체 '+cases.length+'건':
+    '평가 질문 '+cases.length+'건  ·  실행하면 통과율이 표시됩니다.';
+  $('#run-all').disabled=!cases.length || evaluating;
+  for (const item of cases) {
+    const path=evalURL+'/'+item.id;
+    const expected=item.expected_id?(item.expected_question||'삭제된 FAQ'):'담당자 검토';
+    const remove=action(el('button','삭제','danger'),async()=>{
+      if (evaluating || !confirm('평가 질문과 최근 결과를 삭제할까요?')) return;
+      await api(path,'DELETE');
+      await drawQuality();
+    });
+    const run=action(el('button','평가'),()=>evaluate([item]));
+    run.disabled=remove.disabled=evaluating;
+    const result=item.result;
+    const reason=item.stale?'자료 변경 · 다시 평가 필요':result?(result.passed?'통과 · ':'미통과 · ')+result.reason:'평가 전';
+    const line=row(item.question,'기대 결과 · '+expected+(item.phrase?' / 필수 문구 “'+item.phrase+'”':''),[run,remove]);
+    line.firstChild.append(el('span',reason,'badge '+(item.stale||!result?'muted':result.passed?'good':'bad')));
+    if(result) {
+      const detail=el('details');
+      detail.append(el('summary','최근 결과 · '+new Date(item.checked_at).toLocaleString('ko-KR')),
+        el('p',result.draft||'답변을 보류했습니다.'),el('p','인용 FAQ 번호 · '+(result.cited.join(', ')||'없음')));
+      line.firstChild.append(detail);
+    }
+    box.append(line);
+  }
+}
+async function evaluate(items) {
+  if (evaluating || !items.length) return;
+  if (!confirm('평가 질문 '+items.length+'건을 실행할까요? 질문마다 호출 1건을 사용하고 AI 비용이 발생할 수 있습니다.')) return;
+  evaluating=true;
+  try {
+    for (const [i,item] of items.entries()) {
+      $('#score').textContent='품질 평가 진행 중  '+(i+1)+' / '+items.length;
+      await api(evalURL+'/'+item.id+'/run','POST');
+    }
+    message('평가를 완료했습니다.');
+  } finally {
+    evaluating=false;
+    await load();
+  }
+}
+action('#run-all',()=>evaluate(cases));
+action('#case-form',async e=>{
+  const form=e.target;
+  const data=fields(form);
+  data.expected_id=Number(data.expected_id)||null;
+  data.category=$('#expected').selectedOptions[0]?.dataset.category||'';
+  await api(evalURL,'POST',data);
+  form.reset();
+  updatePhrase();
+  await drawQuality();
+},'submit');

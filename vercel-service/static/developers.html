@@ -4,14 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>API 워크스페이스 · 문의데스크</title>
-  <link rel="stylesheet" href="/static/developers.css">
-  <script defer src="/static/developers.js"></script>
+  <link rel="stylesheet" href="/static/developers.css?v=2">
+  <script defer src="/static/developers.js?v=2"></script>
 </head>
 <body>
   <header><div class="bar">
     <a href="/" class="brand"><b>Q</b>문의데스크</a>
     <span class="section" id="area">API 워크스페이스</span>
-    <a class="desk" href="/">문의데스크로</a>
+    <a class="desk" href="/developers/docs">연동 문서</a>
+    <a href="/developers/plans">요금제</a>
     <button id="logout" class="quiet" hidden>로그아웃</button>
   </div></header>
   <main>
@@ -43,6 +44,10 @@
     <section id="portal" hidden>
       <div class="title"><div><p class="eyebrow" id="account"></p><h1 id="workspace-name"></h1></div>
         <button id="refresh">사용량 새로고침</button></div>
+      <nav class="portal-links" aria-label="워크스페이스 바로가기">
+        <a id="plan-label" href="/developers/plans"></a><a href="#new-faq">승인 FAQ</a>
+        <a href="#new-key">API 키</a><a href="#quality">품질 평가</a>
+      </nav>
       <div id="metrics"></div>
       <p class="muted" id="meter-info"></p>
       <div class="grid">
@@ -77,12 +82,25 @@
           </section>
         </div>
       </div>
+      <section class="card" id="quality">
+        <div class="title"><h2>답변 품질 평가</h2><button id="run-all" class="primary">전체 평가</button></div>
+        <p>기대하는 FAQ를 근거로 인용했는지, 답할 수 없는 질문을 검토로 넘겼는지 확인합니다. 답변의 사실 여부는 직접 확인해 주세요.</p>
+        <div id="score" role="status"></div>
+        <form id="case-form">
+          <label>평가 질문<input name="question" minlength="2" maxlength="500" required placeholder="예) 토요일에도 전화 상담이 되나요?"></label>
+          <label>기대 결과<select name="expected_id" id="expected"></select></label>
+          <label>필수 문구 (선택)<input name="phrase" maxlength="100" disabled placeholder="예) 주말 휴무"></label>
+          <button>질문 추가</button>
+        </form>
+        <p class="hint">개인정보를 제외하고 최대 20개까지 등록하세요. 실행 시 최근 발급한 활성 키를 사용해 질문마다 1건이 차감되며, AI 사용 시 예산도 차감됩니다.</p>
+        <div id="cases"></div>
+      </section>
     </section>
     <section id="manage" hidden>
       <div class="title"><div><p class="eyebrow">문의데스크 운영자</p><h1>API 고객사 관리</h1></div>
         <button id="reload-admin">새로고침</button></div>
       <p>월 예산을 0원으로 설정하면 정확히 일치하는 FAQ만 답변합니다. AI 사용에는 운영 설정의 AI 연결이 필요합니다.</p>
-      <p>사용량은 UTC 기준으로 집계합니다. 예상 비용에는 정산 대기 금액이 포함됩니다.</p>
+      <p>유료 이용권 사용 중에는 이용권 한도가 적용됩니다. 아래 기본 한도 변경은 이용권 만료 후 반영됩니다. 예상 비용에는 정산 대기 금액이 포함됩니다.</p>
       <div id="customers"></div>
     </section>
   </main>
