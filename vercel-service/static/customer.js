@@ -15,6 +15,10 @@ const receiptStatus = $('#receipt-status');
 const submitError = $('#submit-error');
 const reply = $('#reply');
 const replyBlock = $('#reply-block');
+const draftPreview = $('#api-draft');
+const draftButton = $('#request-draft');
+const draftStatus = $('#api-draft-status');
+let receiptView = 0;
 let pendingToken = '';
 
 // Receipt links are remembered only in this browser so a customer can find past inquiries.
@@ -124,6 +128,7 @@ async function inquiryRequest(token, options = {}) {
 }
 
 async function showReceipt(token) {
+  const view = ++receiptView;
   $('#shop-content').hidden = true;
   receiptSection.hidden = false;
   receiptLink.value = `${location.origin}/shop#${token}`;
@@ -132,9 +137,14 @@ async function showReceipt(token) {
   $('#receipt-body').hidden = true;
   receiptStatus.textContent = '접수 내역을 확인하고 있어요.';
   replyBlock.hidden = true;
+  draftPreview.hidden = true;
+  draftButton.disabled = false;
+  draftStatus.textContent = '';
+  $('#api-draft-text').hidden = true;
+  $('#api-draft-evidence').hidden = true;
   try {
     const result = await inquiryRequest(token);
-    if (location.hash.slice(1) !== token) return;
+    if (view !== receiptView || location.hash.slice(1) !== token) return;
     rememberInquiry(token, result.title, result.created_at);
     $('#receipt-title').textContent = result.title;
     $('#receipt-meta').textContent = [result.category, when(result.created_at) && `${when(result.created_at)} 접수`]
@@ -143,12 +153,51 @@ async function showReceipt(token) {
     $('#receipt-body').hidden = !result.body;
     receiptStatus.textContent = result.answered ? '답변이 등록됐어요.' : '접수 완료 · 담당자가 확인 중이에요.';
     replyBlock.hidden = !result.answered;
+    draftPreview.hidden = result.answered;
     reply.textContent = result.answer;
     $('#reply-meta').textContent = result.answered && when(result.answered_at) ? `${when(result.answered_at)} 답변` : '';
   } catch (error) {
-    receiptStatus.textContent = error.message;
+    if (view === receiptView && location.hash.slice(1) === token) receiptStatus.textContent = error.message;
   }
 }
+
+draftButton.addEventListener('click', async () => {
+  const token = location.hash.slice(1);
+  const view = receiptView;
+  const current = () => view === receiptView && location.hash.slice(1) === token;
+  if (!receiptToken.test(token)) return;
+  draftButton.disabled = true;
+  draftStatus.textContent = '초안과 근거를 가져오고 있어요.';
+  try {
+    const response = await fetch('/v1/drafts', {method: 'POST', headers: {'X-Inquiry-Receipt': token}});
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : '초안을 가져오지 못했어요.');
+    if (!current()) return;
+    draftStatus.textContent = result.status === 'needs_review' ? result.review_note : '초안과 근거를 가져왔어요.';
+    if (result.status === 'needs_review') return;
+    const draft = $('#api-draft-text');
+    draft.textContent = result.draft;
+    draft.hidden = false;
+    const sources = $('#api-draft-sources');
+    sources.replaceChildren();
+    for (const entry of result.evidence) {
+      const item = make('li');
+      item.append(make('strong', entry.question), make('p', entry.reason));
+      if (entry.source.startsWith('https://')) {
+        const link = make('a', '출처 확인');
+        link.href = entry.source;
+        item.append(link);
+      }
+      sources.append(item);
+    }
+    $('#api-draft-evidence').hidden = false;
+  } catch (error) {
+    if (current()) {
+      draftStatus.textContent = error.message || '초안을 가져오지 못했어요.';
+      draftButton.disabled = false;
+    }
+  }
+});
 
 function updatePage() {
   const token = location.hash.slice(1);

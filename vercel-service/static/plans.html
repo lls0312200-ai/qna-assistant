@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>API 요금제 · 문의데스크</title>
+  <link rel="stylesheet" href="/static/developers.css?v=2">
+  <script defer src="/static/plans.js?v=2"></script>
+</head>
+<body>
+  <header><div class="bar">
+    <a href="/" class="brand"><b>Q</b>문의데스크</a>
+    <span class="section">API 요금제</span>
+    <a class="desk" href="/developers/docs">연동 문서</a>
+    <a href="/developers">내 워크스페이스</a>
+  </div></header>
+  <main>
+    <p role="status" id="message" hidden></p>
+    <section class="page-intro">
+      <p class="eyebrow">API 요금제</p>
+      <h1>문의량에 맞는 이용권을 선택하세요</h1>
+      <p id="availability">요금제를 불러오고 있습니다.</p>
+    </section>
+    <div id="plan-grid"></div>
+    <section class="card" id="active" hidden>
+      <div class="title"><h2 id="current"></h2><a href="/developers">사용량 보기 →</a></div>
+      <p id="remaining"></p>
+    </section>
+    <section class="card" id="history" hidden>
+      <h2>주문 내역</h2>
+      <p>최근 30건까지 표시합니다. 승인 결과를 기다리는 동안에는 중복 결제 없이 상태를 조회하세요.</p>
+      <div id="orders"></div>
+    </section>
+    <section class="card help">
+      <h2>이용 전 확인하세요</h2>
+      <details open><summary>AI 비용은 어떻게 계산하나요?</summary>
+        <p>등록한 FAQ와 정확히 일치하면 호출 1건만 사용합니다. AI 검색과 초안 생성은 표시된 AI 예산에서 차감합니다. AI 예산이 부족해도 정확히 일치하는 답변은 남은 호출 한도 내에서 사용할 수 있습니다.</p></details>
+      <details><summary>기간이 끝나면 어떻게 되나요?</summary>
+        <p>유료 이용권은 승인 시점부터 30일 동안 유효하며 자동 갱신되지 않습니다. 남은 호출과 예산은 이월되지 않습니다. 만료 후에는 기존 기본 한도와 해당 월의 사용 기록이 다시 적용됩니다. FAQ와 서버 키는 유지됩니다.</p></details>
+      <details><summary>모든 키에 한도가 따로 있나요?</summary>
+        <p>한 회사의 서버 키 최대 5개가 한도를 공유합니다. 품질 평가도 질문마다 1건을 사용합니다. 시간 한도는 UTC 정시, 무료 월 한도는 UTC 매월 1일에 초기화됩니다.</p></details>
+    </section>
+  </main>
+</body>
+</html>

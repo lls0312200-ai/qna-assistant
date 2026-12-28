@@ -91,6 +91,17 @@ def receipt_digest(request):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def take_hourly_slot(db, bucket, limit):
+    window = int(time.time() // 3600)
+    db.execute('DELETE FROM customer_rate_limits WHERE window_id<?', (window,))
+    return db.execute('''
+        INSERT INTO customer_rate_limits(address_hash,window_id,submissions) VALUES(?,?,1)
+        ON CONFLICT(address_hash) DO UPDATE SET submissions=customer_rate_limits.submissions+1
+        WHERE customer_rate_limits.submissions < ?
+        RETURNING submissions
+    ''', (bucket, window, limit)).fetchone() is not None
+
+
 def register_customer_portal(app, runtime, admin):
     engine = runtime.engine
 
@@ -109,19 +120,11 @@ def register_customer_portal(app, runtime, admin):
             address = request.headers.get('x-vercel-forwarded-for', address)
         identifier = address.split(',')[0].strip()[:80]
         address_hash = hmac.digest(runtime.key, identifier.encode(), 'sha256').hex()
-        window = int(time.time() // 3600)
         with engine.lock, closing(engine.connect()) as db, db:
             receipt = db.execute('SELECT 1 FROM customer_receipts WHERE token_hash=?', (digest,)).fetchone()
             if receipt:
                 return {'received': True}
-            db.execute('DELETE FROM customer_rate_limits WHERE window_id < ?', (window,))
-            changed = db.execute('''
-                INSERT INTO customer_rate_limits(address_hash,window_id,submissions) VALUES(?,?,1)
-                ON CONFLICT(address_hash) DO UPDATE SET submissions=customer_rate_limits.submissions+1
-                WHERE customer_rate_limits.submissions < 10
-                RETURNING submissions
-            ''', (address_hash, window)).fetchone()
-            if not changed:
+            if not take_hourly_slot(db, address_hash, 10):
                 raise HTTPException(429, '이 시간에 등록할 수 있는 문의 수를 초과했어요. 잠시 후 다시 시도해 주세요.')
             stamp = now()
             board_id = db.execute('''

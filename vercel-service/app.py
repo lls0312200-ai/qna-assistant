@@ -84,15 +84,18 @@ class Runtime:
 
     def configure_ai(self, settings=None):
         settings = self.engine.settings() if settings is None else settings
+        ai = self.provider(settings, self.budget)
+        self.engine.ai = ai
+        self.engine.rag.ai = ai
+
+    def provider(self, settings, budget):
         encrypted = settings.get('api_key_encrypted', '')
         key = decrypt_secret(encrypted, self.key) if encrypted else ''
         # Environment key is used only when explicitly enabled; a demo does not spend by accident.
         if settings.get('use_environment_key'):
             key = os.environ.get('OPENAI_API_KEY', '')
-        ai = AIClient(key, self.budget, settings.get('model', 'gpt-4.1-mini'),
-                      settings.get('embedding_model', 'text-embedding-3-small')) if key else None
-        self.engine.ai = ai
-        self.engine.rag.ai = ai
+        return AIClient(key, budget, settings.get('model', 'gpt-4.1-mini'),
+                        settings.get('embedding_model', 'text-embedding-3-small')) if key else None
 
     def refresh_hosted_settings(self):
         settings = self.engine.settings()
@@ -385,8 +388,11 @@ def create_app(data_dir=None, scheduler=True, *, store=None, master_key=None,
     app.state.runtime = runtime
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts or ['127.0.0.1', 'localhost', 'testserver'])
 
+    from workspaces import register_workspaces, PREFIX
+
     @app.middleware('http')
     async def guard(request, call_next):
+        api_request = request.url.path.startswith(('/api/', '/v1/'))
         if request.method not in SAFE:
             origin = request.headers.get('origin')
             if origin and (urlsplit(origin).netloc != request.headers.get('host') or urlsplit(origin).scheme not in ('http','https')):
@@ -396,7 +402,12 @@ def create_app(data_dir=None, scheduler=True, *, store=None, master_key=None,
             if int(request.headers.get('content-length', '0') or '0') > 200_000:
                 return JSONResponse({'detail': '입력 크기가 너무 큽니다.'}, status_code=413)
         receipt_lookup = request.method == 'GET' and request.url.path == '/api/customer/inquiries'
-        if store and request.url.path.startswith('/api/') and not receipt_lookup:
+        # Managed keys and customer sessions never touch the mutable MORU runtime.
+        auth = request.headers.get('Authorization', '').partition(' ')
+        managed = (request.url.path == '/v1/drafts' and auth[0].lower() == 'bearer'
+                   and auth[2].startswith(PREFIX))
+        independent = request.url.path.split('/')[:3] == ['', 'api', 'workspace']
+        if store and api_request and not (receipt_lookup or independent or managed):
             from postgres_store import WorkspaceBusy
 
             try:
@@ -411,7 +422,14 @@ def create_app(data_dir=None, scheduler=True, *, store=None, master_key=None,
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'"
-        if request.url.path.startswith('/api/'):
+        if request.url.path == '/developers/plans':
+            response.headers['Content-Security-Policy'] = (
+                "default-src 'self'; script-src 'self' https://js.tosspayments.com; "
+                "style-src 'self'; img-src 'self' data:; connect-src 'self' https://*.tosspayments.com; "
+                "frame-src https://*.tosspayments.com; frame-ancestors 'none'; "
+                "form-action 'self' https://*.tosspayments.com; base-uri 'self'"
+            )
+        if api_request:
             response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -836,6 +854,10 @@ def create_app(data_dir=None, scheduler=True, *, store=None, master_key=None,
 
     from quality_eval import register_quality_evaluation
     register_quality_evaluation(app, runtime, admin)
+
+    from draft_api import register_draft_api
+    register_workspaces(app, runtime, admin, ROOT)
+    register_draft_api(app, runtime)
 
     app.mount('/static',StaticFiles(directory=ROOT/'static',check_dir=False),name='static')
     return app

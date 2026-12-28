@@ -6,6 +6,8 @@ __pycache__/
 scripts/
 tests/
 check_customer_portal.py
+check_workspaces.py
+check_commercial.py
 *.db*
 *.sqlite*
 *.pkl

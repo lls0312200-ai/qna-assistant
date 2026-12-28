@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>API 워크스페이스 · 문의데스크</title>
+  <link rel="stylesheet" href="/static/developers.css?v=2">
+  <script defer src="/static/developers.js?v=2"></script>
+</head>
+<body>
+  <header><div class="bar">
+    <a href="/" class="brand"><b>Q</b>문의데스크</a>
+    <span class="section" id="area">API 워크스페이스</span>
+    <a class="desk" href="/developers/docs">연동 문서</a>
+    <a href="/developers/plans">요금제</a>
+    <button id="logout" class="quiet" hidden>로그아웃</button>
+  </div></header>
+  <main>
+    <p role="status" id="message" hidden></p>
+    <section id="auth" hidden>
+      <div class="intro">
+        <span class="eyebrow">문의데스크 API</span>
+        <h1>우리 회사의 답변을<br>우리 사이트에서.</h1>
+        <p>승인한 FAQ를 등록하고 사이트 서버에서 API를 호출하세요.<br>답변 초안과 함께 출처, 근거를 고른 이유를 받습니다.</p>
+        <div class="sample">
+          <div class="endpoint"><strong>POST</strong> /v1/drafts <span>응답 예시</span></div>
+          <div class="question">주말에도 상담할 수 있나요?</div>
+          <div class="answer">주말은 휴무입니다. 평일 오전 10시부터 오후 6시까지 상담할 수 있어요.</div>
+          <div class="source"><span>근거</span> 고객센터 운영 시간</div>
+        </div>
+      </div>
+      <section class="card auth-card">
+        <h2 id="auth-title">고객사 로그인</h2>
+        <p id="auth-sub">문의데스크 운영 계정과 별도로 사용하는 계정입니다.</p>
+        <form id="identity">
+          <label id="company" hidden>회사 또는 서비스명<input name="name" autocomplete="organization" maxlength="60" disabled></label>
+          <label>아이디<input name="username" autocomplete="username" minlength="2" maxlength="64" required placeholder="공백 없이 2~64자"></label>
+          <label>비밀번호<input name="password" type="password" autocomplete="current-password" minlength="10" maxlength="128" placeholder="10자 이상" required></label>
+          <button class="primary" id="submit-auth">로그인</button>
+        </form>
+        <button id="mode" class="quiet">새 고객사 등록하기</button>
+      </section>
+    </section>
+    <section id="portal" hidden>
+      <div class="title"><div><p class="eyebrow" id="account"></p><h1 id="workspace-name"></h1></div>
+        <button id="refresh">사용량 새로고침</button></div>
+      <nav class="portal-links" aria-label="워크스페이스 바로가기">
+        <a id="plan-label" href="/developers/plans"></a><a href="#new-faq">승인 FAQ</a>
+        <a href="#new-key">API 키</a><a href="#quality">품질 평가</a>
+      </nav>
+      <div id="metrics"></div>
+      <p class="muted" id="meter-info"></p>
+      <div class="grid">
+        <div>
+          <section class="card">
+            <div class="title"><h2>승인 FAQ <span class="count" id="faq-count"></span></h2><button class="primary" id="new-faq">FAQ 등록</button></div>
+            <p>등록한 답변만 이 고객사의 API에서 근거로 사용합니다.</p>
+            <div id="faqs"></div>
+          </section>
+          <section class="card">
+            <h2>답변 규칙</h2>
+            <p>AI가 초안을 작성할 때 적용합니다. 질문이 정확히 일치하면 승인한 답변을 그대로 돌려줍니다.</p>
+            <form id="rules">
+              <label>답변 말투<input name="tone" maxlength="500" required></label>
+              <label>예외 처리 기준<textarea name="exception_policy" rows="2" maxlength="500" required></textarea></label>
+              <button>규칙 저장</button>
+            </form>
+          </section>
+        </div>
+        <div>
+          <section class="card">
+            <div class="title"><h2>서버 API 키</h2><button id="new-key">키 발급</button></div>
+            <p>호출 한도는 모든 키가 공유합니다. 키는 서버 환경 변수에만 보관하세요.</p>
+            <div id="keys"></div>
+          </section>
+          <section class="card">
+            <h2>서버에서 호출하기</h2>
+            <p>환경 변수 <code>QNA_API_KEY</code>에 발급받은 키를 저장하세요. 첫 번째 FAQ로 호출하면 AI 비용이 들지 않습니다.</p>
+            <pre id="example"></pre>
+            <button id="copy-call">호출 예시 복사</button>
+            <p><code>draft</code>는 검토용 초안입니다. <code>needs_review</code>가 오면 담당자에게 문의를 넘겨주세요.</p>
+          </section>
+        </div>
+      </div>
+      <section class="card" id="quality">
+        <div class="title"><h2>답변 품질 평가</h2><button id="run-all" class="primary">전체 평가</button></div>
+        <p>기대하는 FAQ를 근거로 인용했는지, 답할 수 없는 질문을 검토로 넘겼는지 확인합니다. 답변의 사실 여부는 직접 확인해 주세요.</p>
+        <div id="score" role="status"></div>
+        <form id="case-form">
+          <label>평가 질문<input name="question" minlength="2" maxlength="500" required placeholder="예) 토요일에도 전화 상담이 되나요?"></label>
+          <label>기대 결과<select name="expected_id" id="expected"></select></label>
+          <label>필수 문구 (선택)<input name="phrase" maxlength="100" disabled placeholder="예) 주말 휴무"></label>
+          <button>질문 추가</button>
+        </form>
+        <p class="hint">개인정보를 제외하고 최대 20개까지 등록하세요. 실행 시 최근 발급한 활성 키를 사용해 질문마다 1건이 차감되며, AI 사용 시 예산도 차감됩니다.</p>
+        <div id="cases"></div>
+      </section>
+    </section>
+    <section id="manage" hidden>
+      <div class="title"><div><p class="eyebrow">문의데스크 운영자</p><h1>API 고객사 관리</h1></div>
+        <button id="reload-admin">새로고침</button></div>
+      <p>월 예산을 0원으로 설정하면 정확히 일치하는 FAQ만 답변합니다. AI 사용에는 운영 설정의 AI 연결이 필요합니다.</p>
+      <p>유료 이용권 사용 중에는 이용권 한도가 적용됩니다. 아래 기본 한도 변경은 이용권 만료 후 반영됩니다. 예상 비용에는 정산 대기 금액이 포함됩니다.</p>
+      <div id="customers"></div>
+    </section>
+  </main>
+  <dialog id="edit">
+    <form id="editor">
+      <h2>FAQ 등록</h2>
+      <label>질문<input name="question" minlength="2" maxlength="500" required></label>
+      <label>승인 답변<textarea name="answer" rows="5" maxlength="3000" required></textarea></label>
+      <label>분류 (선택)<input name="category" maxlength="80"></label>
+      <label>출처<input name="source" maxlength="200" required value="직접 등록"></label>
+      <div class="actions"><button type="button" data-close>취소</button><button class="primary">승인하고 저장</button></div>
+    </form>
+  </dialog>
+  <dialog id="new">
+    <form id="issuer"><h2>서버 API 키 발급</h2>
+      <label>키 이름<input name="label" placeholder="예: 고객센터 서버" maxlength="40" required></label>
+      <div class="actions"><button type="button" data-close>취소</button><button class="primary">발급하기</button></div>
+    </form>
+  </dialog>
+  <dialog id="reveal">
+    <h2>API 키를 안전하게 보관하세요</h2>
+    <p>이 창을 닫으면 키 전체를 다시 볼 수 없습니다. 서버에만 저장하세요.</p>
+    <pre id="secret"></pre>
+    <div class="actions"><button data-close>닫기</button><button id="copy-key" class="primary">키 복사</button></div>
+  </dialog>
+</body>
+</html>

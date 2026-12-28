@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>답변 초안 API 연동 문서 · 문의데스크</title>
+  <link rel="stylesheet" href="/static/developers.css?v=2">
+  <script defer src="/static/api-docs.js"></script>
+</head>
+<body>
+  <header><div class="bar">
+    <a href="/" class="brand"><b>Q</b>문의데스크</a>
+    <span class="section">API 연동 문서</span>
+    <a class="desk" href="/developers/plans">요금제</a>
+    <a href="/developers">내 워크스페이스</a>
+  </div></header>
+  <main class="docs">
+    <aside><nav aria-label="연동 문서">
+      <strong>시작하기</strong>
+      <a href="#start">연동 준비</a>
+      <a href="#request">질문 보내기</a>
+      <a href="#response">초안과 근거 읽기</a>
+      <a href="#errors">오류 처리</a>
+      <a href="#quality">평가와 운영</a>
+      <a href="/v1/openapi.json" download="qna-openapi.json">OpenAPI 3.1 다운로드 ↓</a>
+    </nav></aside>
+    <div>
+      <section id="start">
+        <p class="eyebrow">문의데스크 API　/　v1</p>
+        <h1>첫 답변 초안 받기</h1>
+        <p>내 사이트의 서버에서 고객 질문을 보내면, 우리 회사가 승인한 FAQ를 바탕으로 만든 초안과 출처를 받습니다. 답변 게시 여부는 사이트에서 결정합니다.</p>
+        <ol>
+          <li><a href="/developers#register">고객사 계정</a>을 만들고 FAQ에 “주말에도 상담할 수 있나요?”라는 질문과 “주말은 휴무입니다.”라는 답변을 등록하세요.</li>
+          <li><a href="/developers#new-key">서버 API 키</a>를 발급하고 서버의 환경 변수 <code>QNA_API_KEY</code>에 저장하세요. 원문은 한 번만 표시됩니다.</li>
+          <li>아래 예시를 서버에서 실행하세요. 정확히 일치하는 질문은 호출 1건을 사용하고 AI 비용은 발생하지 않습니다.</li>
+        </ol>
+      </section>
+      <section id="request" class="card">
+        <div class="title"><h2>질문 보내기</h2><span class="badge">POST　/v1/drafts</span></div>
+        <p>요청 헤더에 <code>Authorization: Bearer &lt;서버 키&gt;</code>와 <code>Content-Type: application/json</code>을 넣어 주세요.</p>
+        <div class="samples" aria-label="호출 예시">
+          <button data-example="curl" aria-pressed="true">curl</button>
+          <button data-example="python" aria-pressed="false">Python</button>
+          <button data-example="node" aria-pressed="false">Node.js</button>
+          <button id="copy">코드 복사</button>
+        </div>
+        <pre id="snippet"></pre>
+        <dl>
+          <dt><code>question</code>　필수</dt><dd>고객 질문을 2~3,000자로 입력합니다.</dd>
+          <dt><code>category</code>　선택</dt><dd>최대 80자입니다. 값이 있으면 해당 분류의 FAQ만 검색합니다.</dd>
+        </dl>
+        <p>키는 서버에만 두세요. 고객사 ID는 키에서 결정됩니다. 브라우저에서 직접 호출하거나 키를 공개 저장소에 올리지 마세요.</p>
+      </section>
+      <section id="response" class="card">
+        <h2>초안과 근거 읽기</h2>
+        <p>HTTP 200이어도 <code>status</code>에 따라 후속 처리가 다릅니다.</p>
+        <h3>초안이 준비된 경우</h3>
+        <pre>{
+  "status": "draft",
+  "draft": "주말은 휴무입니다.",
+  "evidence": [{
+    "id": 12,
+    "question": "주말에도 상담할 수 있나요?",
+    "source": "직접 등록",
+    "reason": "문의 본문이 이 승인 FAQ의 질문과 정확히 일치해 FAQ 답변을 그대로 사용했습니다."
+  }],
+  "review_note": "정확히 일치하는 승인 FAQ를 적용했습니다."
+}</pre>
+        <p>담당자가 <code>draft</code>를 검토할 때 <code>evidence</code>의 FAQ 번호와 출처, 선택 이유를 함께 보여주세요. <code>review_note</code>는 내부 검토용입니다.</p>
+        <h3>근거가 부족하거나 담당자 확인이 필요한 경우</h3>
+        <pre>{
+  "status": "needs_review",
+  "draft": null,
+  "evidence": [],
+  "review_note": "승인된 FAQ로 답변을 확정할 수 없습니다. 담당자가 확인해 주세요."
+}</pre>
+        <p>문의가 사라지지 않도록 상담 대기열에 남기고 고객에게는 담당자가 확인 중이라고 안내하세요.</p>
+      </section>
+      <section id="errors" class="card">
+        <h2>오류 처리</h2>
+        <dl>
+          <dt>401</dt><dd>키가 누락되었거나 폐기됐습니다. 이용 정지 여부와 서버 키를 확인하세요.</dd>
+          <dt>403</dt><dd>요청 출처를 확인하고 고객사 서버에서 호출하세요.</dd>
+          <dt>409</dt><dd>처리 중 FAQ, 답변 규칙 또는 이용 기간이 바뀌었습니다. 최신 설정으로 다시 요청하세요.</dd>
+          <dt>413 · 422</dt><dd>본문 크기, JSON 형식, 필드 이름과 글자 수를 확인하세요.</dd>
+          <dt>429</dt><dd>호출 한도나 AI 예산에 도달했습니다. 응답의 <code>Retry-After</code>는 초 단위입니다.</dd>
+          <dt>503</dt><dd>잠시 뒤 재시도하거나 담당자에게 넘기세요. 응답이 끊겼을 때 반복 호출하면 사용량이 추가될 수 있습니다.</dd>
+        </dl>
+      </section>
+      <section id="quality" class="card">
+        <h2>평가와 운영</h2>
+        <p><a href="/developers#quality">품질 평가</a>에 같은 의미의 다른 표현과 FAQ로 답할 수 없는 질문을 함께 등록하세요. 기대한 FAQ를 인용했는지, 꼭 필요한 문구가 들어갔는지, 보류해야 할 질문을 넘겼는지 확인합니다.</p>
+        <p>평가도 호출 한도와 AI 예산을 사용합니다. 모든 활성 키가 회사 한도를 공유합니다. FAQ나 규칙을 바꾼 뒤 기존 평가 결과는 통과율에서 제외되므로 다시 실행하세요.</p>
+        <p>키를 중단 없이 바꾸려면 새 키를 추가 발급하고 서버를 갱신한 뒤 이전 키를 폐기하세요. 교체 버튼을 누르면 기존 키가 즉시 중단됩니다.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
